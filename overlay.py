@@ -15,21 +15,12 @@ ARGS = [
 
 BEGIN = "===W3G_SNAPSHOT_BEGIN==="
 END = "===W3G_SNAPSHOT_END==="
+UPGRADES_BEGIN = "===W3G_UPGRADES_BEGIN==="
+UPGRADES_END = "===W3G_UPGRADES_END==="
 
 q = queue.Queue()
 
 _drag = {"x": 0, "y": 0}
-
-def _start_drag(event):
-    _drag["x"] = event.x
-    _drag["y"] = event.y
-
-def _drag_window(event):
-    x = root.winfo_pointerx() - _drag["x"]
-    y = root.winfo_pointery() - _drag["y"]
-    root.geometry(f"+{x}+{y}")
-
-
 
 def reader():
     proc = subprocess.Popen(
@@ -44,24 +35,48 @@ def reader():
         q.put(line.rstrip("\n"))
 
 
-def set_text(content: str):
-    label.config(text=content)
+def render_overlay_text() -> str:
+    sections = []
+    if lumber_text:
+        sections.append(lumber_text)
+    if upgrades_text:
+        sections.append(upgrades_text)
+
+    return "\n\n".join(sections)
+
+
+def refresh_text():
+    label.config(text=render_overlay_text())
 
 
 def pump():
-    global collecting, snapshot_lines
+    global collecting, snapshot_lines, lumber_text, upgrades_text
 
     while not q.empty():
         line = q.get_nowait()
 
         if line == BEGIN:
-            collecting = True
+            collecting = "lumber"
+            snapshot_lines = []
+            continue
+
+        if line == UPGRADES_BEGIN:
+            collecting = "upgrades"
             snapshot_lines = []
             continue
 
         if line == END:
-            collecting = False
-            set_text("\n".join(snapshot_lines))
+            if collecting == "lumber":
+                lumber_text = "\n".join(snapshot_lines)
+                refresh_text()
+            collecting = None
+            continue
+
+        if line == UPGRADES_END:
+            if collecting == "upgrades":
+                upgrades_text = "\n".join(snapshot_lines)
+                refresh_text()
+            collecting = None
             continue
 
         if collecting:
@@ -70,7 +85,8 @@ def pump():
 
         # Optional: show startup/errors before first snapshot.
         if not line.startswith("following:") and not line.startswith("parsing blocks"):
-            set_text(line)
+            if not line.startswith("[block "):
+                label.config(text=line)
 
     root.after(100, pump)
 
@@ -81,7 +97,7 @@ root.overrideredirect(True)
 root.attributes("-topmost", True)
 root.configure(bg="black")
 root.wm_attributes("-transparent", True)
-root.geometry("240x160+40+40")
+root.geometry("360x320+40+40")
 
 # after root geometry and attributes are set
 label = tk.Label(
@@ -93,9 +109,6 @@ label = tk.Label(
     anchor="nw"
 )
 label.pack(fill="both", expand=True)
-_drag = {"x": 0, "y": 0}
-label.bind("<ButtonPress-1>", _start_drag)
-label.bind("<B1-Motion>", _drag_window)
 
 def _start_drag(event):
     _drag["x"] = event.x
@@ -113,8 +126,10 @@ label.bind("<B1-Motion>", _drag_window)
 
 
 
-collecting = False
+collecting = None
 snapshot_lines = []
+lumber_text = ""
+upgrades_text = ""
 
 threading.Thread(target=reader, daemon=True).start()
 pump()

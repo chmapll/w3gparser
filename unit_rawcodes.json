@@ -1,0 +1,146 @@
+{
+  "beast": {
+    "010h": "gnoll",
+    "210h": "ogre",
+    "410h": "harpy",
+    "610h": "troll fighter",
+    "810h": "grizzly",
+    "A10h": "spawn of dragon"
+  },
+  "mech": {
+    "M00h": "pewee",
+    "O00h": "infantry",
+    "P00h": "captain",
+    "N00h": "tempest",
+    "Q00h": "cyborg",
+    "S00h": "neotank"
+  },
+  "nature": {
+    "C10h": "ent",
+    "E10h": "ranger",
+    "H10h": "sprite",
+    "I10h": "tree of travel",
+    "K10h": "halfbreed",
+    "M10h": "yggdrasil"
+  },
+  "shadow": {
+    "P10h": "bone warrior",
+    "T10h": "spitter",
+    "V10h": "gateguard",
+    "Z10h": "overseer",
+    "X10h": "nightmare",
+    "120h": "lord of death"
+  },
+  "element": {
+    "040h": "proton",
+    "240h": "aqua",
+    "440h": "watcher",
+    "640h": "mudman",
+    "840h": "disciple",
+    "A40h": "seer of darkness"
+  },
+  "ghost": {
+    "N50h": "spectre",
+    "S50h": "wanderer",
+    "X50h": "phantom",
+    "R50h": "outcast",
+    "V50h": "apparition",
+    "Z50h": "dark priest"
+  },
+  "demihuman": {
+    "J60h": "goblin scientist",
+    "K60h": "peon",
+    "M60h": "tribesman",
+    "O60h": "medicine man",
+    "Q60h": "harlot",
+    "S60h": "bigfoot"
+  },
+  "marine": {
+    "J70h": "hatchling",
+    "O70h": "egg",
+    "Q70h": "crab",
+    "S70h": "mermaid",
+    "U70h": "komodo",
+    "W70h": "sea giant"
+  },
+  "arctic": {
+    "CB0h": "tuskar",
+    "EB0h": "frost wolf",
+    "HB0h": "ice troll",
+    "JB0h": "polar bear",
+    "MB0h": "wandigoo",
+    "OB0h": "frost dragon"
+  },
+  "goblin": {
+    "8A0h": "landmine",
+    "EA0h": "geomancer",
+    "BA0h": "turret",
+    "HA0h": "helicopter",
+    "LA0h": "alchemist",
+    "RA0h": "steamroller"
+  },
+  "paladin": {
+    "L90h": "peasant",
+    "W90h": "archer",
+    "N90h": "footman",
+    "R90h": "priest",
+    "T90h": "knight",
+    "3A0h": "dragonhawk"
+  },
+  "elf": {
+    "F80h": "colt",
+    "H80h": "crusader",
+    "N80h": "sentry",
+    "Q80h": "prisoner",
+    "V80h": "druid",
+    "090h": "moonguard"
+  },
+  "orc": {
+    "FB0h": "orc warrior",
+    "VB0h": "warlock",
+    "XB0h": "raider",
+    "4C0h": "witch doctor",
+    "5C0h": "wyvern",
+    "9C0h": "warchief"
+  },
+  "undead": {
+    "FC0h": "acolyte",
+    "IC0h": "ghoul",
+    "OC0h": "wagon",
+    "QC0h": "necro",
+    "WC0h": "zombie",
+    "0D0h": "guardian of death"
+  },
+  "darkness": {
+    "WD0h": "corrupted ent",
+    "XD0h": "parasite",
+    "ZD0h": "malformation",
+    "2E0h": "void dragon",
+    "QD0h": "time stealer",
+    "0E0h": "ambassador"
+  },
+  "pirate": {
+    "690h": "parrot",
+    "A90h": "landlubber",
+    "5A0h": "cannon",
+    "FD0h": "drunk pirate",
+    "ZA0h": "ship",
+    "AE0h": "flamebeard"
+  },
+  "dwarf": {
+    "3B0h": "rat",
+    "4B0h": "dwarf fighter",
+    "6B0h": "sniper",
+    "8B0h": "blacksmith",
+    "AB0h": "monk",
+    "QB0h": "dwarf king"
+  },
+  "jungle": {
+    "VE0h": "snake",
+    "UE0h": "terrain",
+    "WE0h": "monkey",
+    "XE0h": "tick",
+    "YE0h": "mystic",
+    "ZE0h": "cat"
+  }
+}

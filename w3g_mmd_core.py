@@ -14,6 +14,14 @@ VARP_RE = re.compile(r"^VarP\s+(\d+)\s+([A-Za-z0-9_]+)\s*=\s*(.+)$")
 FLAGP_RE = re.compile(r"^FlagP\s+(\d+)\s+(.+)$")
 ROUND_LUMBER_RE = re.compile(r"^round_lumber_(\d+)$")
 
+KING_UPGRADE_RAWCODES = {
+    b"900u": "attack",
+    b"800u": "hp",
+    b"A00u": "regen",
+}
+CANCEL_ORDER_PAYLOAD = bytes.fromhex("08000d0010400008000d00")
+UNIT_CANCEL_SUPPRESSION_RAW_WINDOW = 8192
+
 
 @dataclass
 class BlockInfo:
@@ -38,15 +46,48 @@ class MMDEvent:
 
 
 @dataclass
+class KingUpgradeEvent:
+    block: int
+    raw_offset: int
+    replay_player_id: int
+    mmd_pid: int | None
+    upgrade: str
+    rawcode: str
+
+
+@dataclass
+class UnitBuildEvent:
+    block: int
+    raw_offset: int
+    replay_player_id: int
+    mmd_pid: int | None
+    rawcode: str
+
+
+@dataclass
+class UnitCancelEvent:
+    block: int
+    raw_offset: int
+    replay_player_id: int
+    mmd_pid: int | None
+    rawcode: str
+    object_handle: bytes
+
+
+@dataclass
 class MMDState:
     players: dict[int, str] = field(default_factory=dict)
     round_lumber: dict[int, dict[int, int]] = field(default_factory=dict)
+    replay_players: dict[int, str] = field(default_factory=dict)
+    king_upgrade_counts: dict[int, dict[str, int]] = field(default_factory=dict)
 
 
 @dataclass
 class ReplayAnalysis(MMDState):
     blocks: list[BlockInfo] = field(default_factory=list)
     events: list[MMDEvent] = field(default_factory=list)
+    king_upgrades: list[KingUpgradeEvent] = field(default_factory=list)
+    unit_builds: list[UnitBuildEvent] = field(default_factory=list)
 
 
 @dataclass
@@ -57,10 +98,18 @@ class LiveParseState(MMDState):
     next_raw_offset: int = 0
     raw_tail: bytes = b""
     seen_events: set[tuple[int, str]] = field(default_factory=set)
+    seen_king_upgrades: set[tuple[int, int, str]] = field(default_factory=set)
+    seen_unit_builds: set[tuple[int, int, str]] = field(default_factory=set)
+    seen_unit_cancels: set[tuple[int, int, str, bytes]] = field(default_factory=set)
+    pending_unit_builds: list[UnitBuildEvent] = field(default_factory=list)
 
 
 def u32le(data: bytes, off: int) -> int:
     return struct.unpack_from("<I", data, off)[0]
+
+
+def u16le(data: bytes, off: int) -> int:
+    return struct.unpack_from("<H", data, off)[0]
 
 
 def block_for_raw_offset(blocks: list[BlockInfo], raw_offset: int) -> int:
@@ -121,6 +170,412 @@ def classify_event(state: MMDState, event: MMDEvent) -> MMDEvent:
     return event
 
 
+def read_c_string(data: bytes, off: int, max_len: int = 64) -> tuple[str, int] | None:
+    end_limit = min(len(data), off + max_len)
+    end = data.find(b"\x00", off, end_limit)
+    if end == -1:
+        return None
+
+    raw = data[off:end]
+    if not raw:
+        return None
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+    if any(ord(ch) < 0x20 for ch in text):
+        return None
+
+    return text, end + 1
+
+
+def parse_replay_players(raw: bytes) -> dict[int, str]:
+    players: dict[int, str] = {}
+
+    # Host/player record at replay start. The player id is followed by name\0.
+    if len(raw) > 6 and raw[0] == 0x10:
+        player_id = raw[5]
+        parsed = read_c_string(raw, 6)
+        if parsed:
+            name, _next_off = parsed
+            players[player_id] = name
+
+    # Additional player records appear as 0x16 <replay-player-id> <name>\0.
+    for i in range(max(0, min(len(raw), 8192) - 3)):
+        if raw[i] != 0x16:
+            continue
+
+        player_id = raw[i + 1]
+        if player_id > 27:
+            continue
+
+        parsed = read_c_string(raw, i + 2)
+        if not parsed:
+            continue
+
+        name, _next_off = parsed
+        if "#" not in name:
+            continue
+
+        players[player_id] = name
+
+    return players
+
+
+def mmd_pid_for_replay_player(state: MMDState, replay_player_id: int) -> int | None:
+    replay_name = state.replay_players.get(replay_player_id)
+    if replay_name is None:
+        return None
+
+    for pid, name in state.players.items():
+        if name == replay_name:
+            return pid
+
+    return None
+
+
+def iter_king_upgrade_offsets(scan: bytes, scan_base: int = 0):
+    start = 0
+
+    while True:
+        off = scan.find(b"\x7a", start)
+        if off == -1:
+            return
+
+        subaction = scan[off : off + 32]
+        if len(subaction) < 32:
+            return
+
+        for rawcode, upgrade in KING_UPGRADE_RAWCODES.items():
+            if (
+                subaction[9:13] == b"lesA"
+                and subaction[13:17] == rawcode
+                and subaction[17:20] == b"\x10\x40\x00"
+                and subaction[20:24] == rawcode
+                and subaction[24:32] == b"\xff" * 8
+            ):
+                yield scan_base + off, upgrade, rawcode.decode("ascii")
+
+        start = off + 1
+
+
+def is_ascii_rawcode(rawcode: bytes) -> bool:
+    return len(rawcode) == 4 and all(
+        0x30 <= b <= 0x39 or 0x41 <= b <= 0x5A or 0x61 <= b <= 0x7A
+        for b in rawcode
+    )
+
+
+def iter_unit_build_offsets(scan: bytes, scan_base: int = 0):
+    start = 0
+
+    while True:
+        off = scan.find(b"\x79", start)
+        if off == -1:
+            return
+
+        action = scan[off : off + 38]
+        if len(action) < 38:
+            return
+
+        rawcode = action[34:38]
+        if (
+            action[9:13] == b"\x38\x03\x08\x00"
+            and action[21] == 0x7A
+            and action[30:34] == b"ubUA"
+            and is_ascii_rawcode(rawcode)
+        ):
+            yield scan_base + off, rawcode.decode("ascii")
+
+        start = off + 1
+
+
+def iter_direct_unit_build_offsets(scan: bytes, scan_base: int = 0):
+    start = 0
+
+    while True:
+        off = scan.find(b"\x7a", start)
+        if off == -1:
+            return
+
+        action = scan[off : off + 17]
+        if len(action) < 17:
+            return
+
+        rawcode = action[13:17]
+        if action[9:13] == b"ubUA" and is_ascii_rawcode(rawcode):
+            yield scan_base + off, rawcode.decode("ascii")
+
+        start = off + 1
+
+
+def iter_player_actions(scan: bytes, scan_base: int = 0):
+    for record_start in range(max(0, len(scan) - 4)):
+        if scan[record_start] not in (0x1E, 0x1F):
+            continue
+        if record_start + 5 > len(scan):
+            continue
+
+        size = u16le(scan, record_start + 1)
+        body_start = record_start + 5
+        body_end = body_start + size - 2
+
+        if size < 2 or body_end > len(scan):
+            continue
+
+        actions = []
+        chunk_offset = body_start
+        while chunk_offset + 3 <= body_end:
+            replay_player_id = scan[chunk_offset]
+            action_len = u16le(scan, chunk_offset + 1)
+            action_start = chunk_offset + 3
+            action_end = action_start + action_len
+
+            if action_len <= 0 or action_end > body_end:
+                break
+
+            actions.append(
+                (
+                    replay_player_id,
+                    scan_base + action_start,
+                    scan_base + action_end,
+                    scan[action_start:action_end],
+                )
+            )
+            chunk_offset = action_end
+        else:
+            if chunk_offset == body_end:
+                yield from actions
+
+
+def unit_cancel_context(action: bytes) -> tuple[str, bytes] | None:
+    if (
+        len(action) == 69
+        and action[:2] == b"\x76\x2d"
+        and action[55:57] == b"\x1a\x19"
+        and is_ascii_rawcode(action[57:61])
+        and action[47:55] == action[61:69]
+    ):
+        return action[57:61].decode("ascii"), action[61:69]
+
+    return None
+
+
+def is_unit_cancel_order(action: bytes, object_handle: bytes) -> bool:
+    return (
+        len(action) == 33
+        and action[:2] == b"\x61\x7a"
+        and action[2:10] == object_handle
+        and action[10:14] == b"\x00" * 4
+        and action[14:25] == CANCEL_ORDER_PAYLOAD
+        and action[25:33] == b"\xff" * 8
+    )
+
+
+def parse_unit_cancels(
+    state: MMDState,
+    raw: bytes,
+    blocks: list[BlockInfo],
+    scan_base: int = 0,
+) -> list[UnitCancelEvent]:
+    actions = list(iter_player_actions(raw, scan_base))
+    cancels: list[UnitCancelEvent] = []
+
+    for i, (replay_player_id, action_start, _action_end, action) in enumerate(actions):
+        context = unit_cancel_context(action)
+        if context is None:
+            continue
+
+        rawcode, object_handle = context
+        for next_replay_player_id, next_start, _next_end, next_action in actions[
+            i + 1 : i + 8
+        ]:
+            if next_replay_player_id != replay_player_id:
+                continue
+            if not is_unit_cancel_order(next_action, object_handle):
+                continue
+
+            cancels.append(
+                UnitCancelEvent(
+                    block=block_for_raw_offset(blocks, next_start),
+                    raw_offset=next_start,
+                    replay_player_id=replay_player_id,
+                    mmd_pid=mmd_pid_for_replay_player(state, replay_player_id),
+                    rawcode=rawcode,
+                    object_handle=object_handle,
+                )
+            )
+            break
+
+    return cancels
+
+
+def find_action_for_offset(
+    scan: bytes, raw_offset: int, scan_base: int = 0
+) -> tuple[int, int, int, int] | None:
+    local_offset = raw_offset - scan_base
+    search_start = max(0, local_offset - 512)
+
+    for record_start in range(local_offset, search_start - 1, -1):
+        if scan[record_start] not in (0x1E, 0x1F):
+            continue
+        if record_start + 5 > len(scan):
+            continue
+
+        size = u16le(scan, record_start + 1)
+        body_start = record_start + 5
+        body_end = body_start + size - 2
+
+        if size < 2 or body_end > len(scan):
+            continue
+        if not (body_start <= local_offset < body_end):
+            continue
+
+        chunk_offset = body_start
+        while chunk_offset + 3 <= body_end:
+            replay_player_id = scan[chunk_offset]
+            action_len = u16le(scan, chunk_offset + 1)
+            action_start = chunk_offset + 3
+            action_end = action_start + action_len
+
+            if action_end > body_end:
+                break
+            if action_start <= local_offset < action_end:
+                return (
+                    scan_base + chunk_offset,
+                    replay_player_id,
+                    scan_base + action_start,
+                    scan_base + action_end,
+                )
+
+            chunk_offset = action_end
+
+    return None
+
+
+def find_action_chunk_for_offset(
+    scan: bytes, raw_offset: int, scan_base: int = 0
+) -> tuple[int, int] | None:
+    action = find_action_for_offset(scan, raw_offset, scan_base)
+    if action is None:
+        return None
+
+    chunk_offset, replay_player_id, _action_start, _action_end = action
+    return chunk_offset, replay_player_id
+
+
+def parse_king_upgrades(
+    state: MMDState,
+    raw: bytes,
+    blocks: list[BlockInfo],
+    scan_base: int = 0,
+) -> list[KingUpgradeEvent]:
+    upgrades: list[KingUpgradeEvent] = []
+
+    for raw_offset, upgrade, rawcode in iter_king_upgrade_offsets(raw, scan_base):
+        chunk = find_action_chunk_for_offset(raw, raw_offset, scan_base)
+        if chunk is None:
+            continue
+
+        _chunk_offset, replay_player_id = chunk
+        upgrades.append(
+            KingUpgradeEvent(
+                block=block_for_raw_offset(blocks, raw_offset),
+                raw_offset=raw_offset,
+                replay_player_id=replay_player_id,
+                mmd_pid=mmd_pid_for_replay_player(state, replay_player_id),
+                upgrade=upgrade,
+                rawcode=rawcode,
+            )
+        )
+
+    return upgrades
+
+
+def parse_unit_builds(
+    state: MMDState,
+    raw: bytes,
+    blocks: list[BlockInfo],
+    scan_base: int = 0,
+) -> list[UnitBuildEvent]:
+    builds: list[UnitBuildEvent] = []
+
+    for iterator in (
+        iter_unit_build_offsets,
+        iter_direct_unit_build_offsets,
+    ):
+        for raw_offset, rawcode in iterator(raw, scan_base):
+            action = find_action_for_offset(raw, raw_offset, scan_base)
+            if action is None:
+                continue
+
+            _chunk_offset, replay_player_id, action_start, action_end = action
+            action_len = action_end - action_start
+            rel_offset = raw_offset - action_start
+
+            if iterator is iter_unit_build_offsets:
+                if action_len != 38 or rel_offset != 0:
+                    continue
+            elif not (
+                (action_len == 17 and rel_offset == 0)
+                or (action_len == 28 and rel_offset == 11)
+            ):
+                continue
+
+            builds.append(
+                UnitBuildEvent(
+                    block=block_for_raw_offset(blocks, raw_offset),
+                    raw_offset=raw_offset,
+                    replay_player_id=replay_player_id,
+                    mmd_pid=mmd_pid_for_replay_player(state, replay_player_id),
+                    rawcode=rawcode,
+                )
+            )
+
+    builds.sort(key=lambda build: build.raw_offset)
+    deduped: list[UnitBuildEvent] = []
+    seen: set[tuple[int, int, str]] = set()
+    for build in builds:
+        key = (build.raw_offset, build.replay_player_id, build.rawcode)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(build)
+
+    return deduped
+
+
+def suppress_cancelled_unit_builds(
+    builds: list[UnitBuildEvent], cancels: list[UnitCancelEvent]
+) -> list[UnitBuildEvent]:
+    remaining = list(builds)
+
+    for cancel in sorted(cancels, key=lambda event: event.raw_offset):
+        for i in range(len(remaining) - 1, -1, -1):
+            build = remaining[i]
+            if build.raw_offset >= cancel.raw_offset:
+                continue
+            if build.replay_player_id != cancel.replay_player_id:
+                continue
+            if build.rawcode != cancel.rawcode:
+                continue
+
+            del remaining[i]
+            break
+
+    return remaining
+
+
+def record_king_upgrade(state: MMDState, event: KingUpgradeEvent):
+    if event.mmd_pid is None:
+        return
+
+    counts = state.king_upgrade_counts.setdefault(event.mmd_pid, {})
+    counts[event.upgrade] = counts.get(event.upgrade, 0) + 1
+
+
 def decompress_blocks(data: bytes) -> tuple[list[BlockInfo], bytes]:
     blocks = []
     raw_all = bytearray()
@@ -178,6 +633,7 @@ def decompress_blocks(data: bytes) -> tuple[list[BlockInfo], bytes]:
 
 def parse_mmd(raw: bytes, blocks: list[BlockInfo]) -> ReplayAnalysis:
     analysis = ReplayAnalysis(blocks=blocks)
+    analysis.replay_players.update(parse_replay_players(raw))
     seen = set()
 
     for m in MMD_RE.finditer(raw):
@@ -199,15 +655,29 @@ def parse_mmd(raw: bytes, blocks: list[BlockInfo]) -> ReplayAnalysis:
 
         analysis.events.append(classify_event(analysis, event))
 
+    analysis.king_upgrades = parse_king_upgrades(analysis, raw, blocks)
+    for upgrade in analysis.king_upgrades:
+        record_king_upgrade(analysis, upgrade)
+    analysis.unit_builds = suppress_cancelled_unit_builds(
+        parse_unit_builds(analysis, raw, blocks),
+        parse_unit_cancels(analysis, raw, blocks),
+    )
+
     return analysis
 
 
-def parse_new_mmd_events(state: LiveParseState, new_raw: bytes) -> list[MMDEvent]:
+def parse_new_live_events(
+    state: LiveParseState, new_raw: bytes
+) -> tuple[list[MMDEvent], list[KingUpgradeEvent], list[UnitBuildEvent]]:
     base_offset = state.next_raw_offset
     scan_base = base_offset - len(state.raw_tail)
     scan = state.raw_tail + new_raw
 
+    state.replay_players.update(parse_replay_players(scan))
+
     events: list[MMDEvent] = []
+    upgrades: list[KingUpgradeEvent] = []
+    builds: list[UnitBuildEvent] = []
 
     for m in MMD_RE.finditer(scan):
         absolute_raw_offset = scan_base + m.start()
@@ -232,9 +702,55 @@ def parse_new_mmd_events(state: LiveParseState, new_raw: bytes) -> list[MMDEvent
 
         events.append(classify_event(state, event))
 
+    for upgrade in parse_king_upgrades(state, scan, state.blocks, scan_base):
+        key = (upgrade.raw_offset, upgrade.replay_player_id, upgrade.rawcode)
+        if key in state.seen_king_upgrades:
+            continue
+        state.seen_king_upgrades.add(key)
+        record_king_upgrade(state, upgrade)
+        upgrades.append(upgrade)
+
+    cancels: list[UnitCancelEvent] = []
+    for cancel in parse_unit_cancels(state, scan, state.blocks, scan_base):
+        key = (
+            cancel.raw_offset,
+            cancel.replay_player_id,
+            cancel.rawcode,
+            cancel.object_handle,
+        )
+        if key in state.seen_unit_cancels:
+            continue
+        state.seen_unit_cancels.add(key)
+        cancels.append(cancel)
+
+    for build in parse_unit_builds(state, scan, state.blocks, scan_base):
+        key = (build.raw_offset, build.replay_player_id, build.rawcode)
+        if key in state.seen_unit_builds:
+            continue
+        state.seen_unit_builds.add(key)
+        state.pending_unit_builds.append(build)
+
+    state.pending_unit_builds = suppress_cancelled_unit_builds(
+        state.pending_unit_builds, cancels
+    )
+
+    emit_before = base_offset + len(new_raw) - UNIT_CANCEL_SUPPRESSION_RAW_WINDOW
+    pending: list[UnitBuildEvent] = []
+    for build in state.pending_unit_builds:
+        if build.raw_offset <= emit_before:
+            builds.append(build)
+        else:
+            pending.append(build)
+    state.pending_unit_builds = pending
+
     state.raw_tail = scan[-4096:]
     state.next_raw_offset += len(new_raw)
 
+    return events, upgrades, builds
+
+
+def parse_new_mmd_events(state: LiveParseState, new_raw: bytes) -> list[MMDEvent]:
+    events, _upgrades, _builds = parse_new_live_events(state, new_raw)
     return events
 
 
