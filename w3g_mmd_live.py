@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
 import argparse
-import json
 import time
 from pathlib import Path
 
 from replay_paths import resolve_replay_path
+from w3g_display import (
+    RollState,
+    UnitInfo,
+    event_matches_team,
+    load_unit_catalog,
+    player_label,
+    render_king_upgrades_section,
+    render_overall_rolls,
+    render_units_section,
+    update_roll_state,
+)
 from w3g_mmd_core import (
     KingUpgradeEvent,
     LiveParseState,
@@ -14,115 +24,72 @@ from w3g_mmd_core import (
     try_read_complete_blocks,
 )
 
-UPGRADE_LABELS = {
-    "attack": "A",
-    "regen": "R",
-    "hp": "H",
-}
-UNIT_RAWCODES_PATH = Path(__file__).with_name("unit_rawcodes.json")
 
+def render_round_lumber_sections(events: list[MMDEvent]) -> list[tuple[str, str]]:
+    grouped: dict[str, list[str]] = {}
 
-def load_unit_names() -> dict[str, str]:
-    try:
-        races = json.loads(UNIT_RAWCODES_PATH.read_text())
-    except FileNotFoundError:
-        return {}
-
-    names = {}
-    for units in races.values():
-        if not isinstance(units, dict):
+    for event in sorted(events, key=lambda item: item.raw_offset):
+        if event.kind != "VarP" or not event.var:
             continue
-        for rawcode, name in units.items():
-            names[str(rawcode)] = str(name)
+        if not event.var.startswith("round_lumber_"):
+            continue
+        grouped.setdefault(event.var, []).append(f"P{event.pid}: {event.value}")
 
-    return names
-
-
-def render_round_snapshot(state: LiveParseState) -> str:
-    if not state.round_lumber:
-        return "Waiting for round_lumber data..."
-
-    latest_round = max(state.round_lumber)
-    values = state.round_lumber[latest_round]
-
-    lines = []
-    lines.append(f"Round {latest_round}")
-    lines.append("")
-
-    for group_start, group_end in ((0, 3), (4, 7)):
-        group = [
-            (pid, values[pid])
-            for pid in range(group_start, group_end + 1)
-            if pid in values
-        ]
-
-        for pid, lumber in sorted(group):
-            name = state.players.get(pid, f"P{pid}")
-            lines.append(f"P{pid:<2} {name:<24} {lumber}")
-
-        if group_start == 0:
-            lines.append("")
-
-    return "\n".join(lines).rstrip()
+    return [(var, "\n".join(lines)) for var, lines in grouped.items()]
 
 
-def render_king_upgrade_snapshot(state: LiveParseState) -> str:
-    if not state.king_upgrade_counts:
-        return "Waiting for king upgrades..."
-
-    lines = []
-
-    for group_start, group_end in ((0, 3), (4, 7)):
-        for pid in range(group_start, group_end + 1):
-            counts = state.king_upgrade_counts.get(pid, {})
-            name = state.players.get(pid, f"P{pid}")
-            values = " ".join(
-                f"{label}{counts.get(upgrade, 0)}"
-                for upgrade, label in UPGRADE_LABELS.items()
-            )
-            lines.append(f"P{pid:<2} {name:<24} {values}")
-
-        if group_start == 0:
-            lines.append("")
-
-    return "\n".join(lines).rstrip()
-
-
-def emit_snapshot(state: LiveParseState):
-    print("===W3G_SNAPSHOT_BEGIN===", flush=True)
-    print(render_round_snapshot(state), flush=True)
-    print("===W3G_SNAPSHOT_END===", flush=True)
-
-
-def emit_upgrade_snapshot(state: LiveParseState):
-    print("===W3G_UPGRADES_BEGIN===", flush=True)
-    print(render_king_upgrade_snapshot(state), flush=True)
-    print("===W3G_UPGRADES_END===", flush=True)
-
-
-def player_label(
+def render_default_output_block(
     state: LiveParseState,
-    mmd_pid: int | None,
-    replay_player_id: int | None = None,
-    verbose: bool = False,
-) -> str:
-    if mmd_pid is not None:
-        if verbose:
-            name = state.players.get(mmd_pid, f"P{mmd_pid}")
-            return f"P{mmd_pid} {name}"
-        return f"P{mmd_pid}"
+    roll_state: RollState,
+    events: list[MMDEvent],
+    upgrades: list[KingUpgradeEvent],
+    builds: list[UnitBuildEvent],
+    unit_catalog: dict[str, UnitInfo],
+    only_t1: bool,
+    only_t2: bool,
+) -> str | None:
+    update_roll_state(roll_state, builds, unit_catalog)
+    round_lumber_sections = render_round_lumber_sections(events)
 
-    if replay_player_id is not None:
-        if verbose:
-            name = state.replay_players.get(replay_player_id)
-            return (
-                f"R{replay_player_id} {name}"
-                if name
-                else f"R{replay_player_id}"
-            )
-        return f"R{replay_player_id}"
+    if not builds and not upgrades and not round_lumber_sections:
+        return None
 
-    return "unknown"
+    sections = [
+        ("Overall rolls", render_overall_rolls(roll_state, only_t1, only_t2)),
+        ("Units", render_units_section(state, builds, unit_catalog)),
+    ]
+    sections.extend(round_lumber_sections)
+    sections.append(
+        (
+            "King upgrades",
+            render_king_upgrades_section(state, only_t1, only_t2)
+            if upgrades
+            else None,
+        )
+    )
+
+    rendered = [
+        f"{title}\n{'-' * len(title)}\n{body}"
+        for title, body in sections
+        if body is not None
+    ]
+    if not rendered:
+        return None
+
+    block_numbers = [
+        item.block
+        for item in [*events, *upgrades, *builds]
+        if item.block >= 0
+    ]
+    if block_numbers:
+        block_range = (
+            f"Block {block_numbers[0]}"
+            if min(block_numbers) == max(block_numbers)
+            else f"Blocks {min(block_numbers)}-{max(block_numbers)}"
+        )
+        rendered.insert(0, block_range)
+
+    return "\n\n".join(rendered)
 
 
 def format_event(state: LiveParseState, e: MMDEvent, verbose: bool) -> str | None:
@@ -171,51 +138,17 @@ def format_unit_build(
     return f"{player}: built {unit}"
 
 
-def event_matches_team(
-    event: KingUpgradeEvent | UnitBuildEvent, only_t1: bool, only_t2: bool
-) -> bool:
-    if event.mmd_pid is None:
-        return not (only_t1 or only_t2)
-
-    if only_t1:
-        return 0 <= event.mmd_pid <= 3
-    if only_t2:
-        return 4 <= event.mmd_pid <= 7
-    return True
-
-
-def print_round_snapshot(state: LiveParseState):
-    if not state.round_lumber:
-        return
-
-    latest_round = max(state.round_lumber)
-    values = state.round_lumber[latest_round]
-
-    print()
-    print(f"Round {latest_round} snapshot")
-    print("------------------------")
-
-    # print(values)
-    for pid, lumber in sorted(values.items(), key=lambda kv: kv[0], reverse=False):
-        name = state.players.get(pid, f"P{pid}")
-        print(f"P{pid:<2} {name:<24} {lumber}")
-        if pid == 3:
-            print("")
-
-    print()
-
-
 def follow(
     path: Path,
     interval: float,
-    snapshot: bool,
-    overlay: bool,
     only_t1: bool,
     only_t2: bool,
     verbose: bool,
 ):
     state = LiveParseState()
-    unit_names = load_unit_names()
+    unit_catalog = load_unit_catalog()
+    unit_names = {rawcode: info.name for rawcode, info in unit_catalog.items()}
+    roll_state = RollState()
 
     if verbose:
         print(f"following: {path}")
@@ -247,30 +180,36 @@ def follow(
                     if event_matches_team(build, only_t1, only_t2)
                 ]
 
-                printed_any = False
+                if verbose:
+                    for record in sorted(
+                        [*events, *upgrades, *builds],
+                        key=lambda item: item.raw_offset,
+                    ):
+                        if isinstance(record, MMDEvent):
+                            line = format_event(state, record, verbose)
+                        elif isinstance(record, KingUpgradeEvent):
+                            line = format_king_upgrade(state, record, verbose)
+                        else:
+                            line = format_unit_build(
+                                state, record, unit_names, verbose
+                            )
 
-                for record in sorted(
-                    [*events, *upgrades, *builds], key=lambda item: item.raw_offset
-                ):
-                    if isinstance(record, MMDEvent):
-                        line = format_event(state, record, verbose)
-                    elif isinstance(record, KingUpgradeEvent):
-                        line = format_king_upgrade(state, record, verbose)
-                    else:
-                        line = format_unit_build(
-                            state, record, unit_names, verbose
-                        )
-
-                    if line:
-                        print(line, flush=True)
-                        printed_any = True
-
-                if overlay and printed_any:
-                    emit_snapshot(state)
-                    if upgrades:
-                        emit_upgrade_snapshot(state)
-                elif snapshot and printed_any:
-                    print_round_snapshot(state)
+                        if line:
+                            print(line, flush=True)
+                else:
+                    output = render_default_output_block(
+                        state,
+                        roll_state,
+                        events,
+                        upgrades,
+                        builds,
+                        unit_catalog,
+                        only_t1,
+                        only_t2,
+                    )
+                    if output:
+                        print(output, flush=True)
+                        print(flush=True)
 
             last_size = size
 
@@ -284,7 +223,6 @@ def main():
 
     ap.add_argument("replay", type=Path)
     ap.add_argument("--interval", type=float, default=1.0)
-    ap.add_argument("--snapshot", action="store_true")
     ap.add_argument(
         "--verbose",
         action="store_true",
@@ -301,19 +239,11 @@ def main():
         action="store_true",
         help="only display king upgrades and unit builds from P4-P7",
     )
-    ap.add_argument(
-        "--overlay-output",
-        action="store_true",
-        help="emit full snapshot blocks for overlay.py",
-    )
-
     args = ap.parse_args()
 
     follow(
         resolve_replay_path(args.replay),
         args.interval,
-        args.snapshot,
-        args.overlay_output,
         args.only_t1,
         args.only_t2,
         args.verbose,

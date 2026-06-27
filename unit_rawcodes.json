@@ -112,8 +112,8 @@
     "0D0h": "guardian of death"
   },
   "darkness": {
-    "WD0h": "corrupted ent",
     "XD0h": "parasite",
+    "WD0h": "corrupted ent",
     "ZD0h": "malformation",
     "2E0h": "void dragon",
     "QD0h": "time stealer",

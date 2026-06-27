@@ -13,14 +13,39 @@ INIT_PID_RE = re.compile(r"^init pid\s+(\d+)\s+(.+)$")
 VARP_RE = re.compile(r"^VarP\s+(\d+)\s+([A-Za-z0-9_]+)\s*=\s*(.+)$")
 FLAGP_RE = re.compile(r"^FlagP\s+(\d+)\s+(.+)$")
 ROUND_LUMBER_RE = re.compile(r"^round_lumber_(\d+)$")
+SPELL_EVENT_RE = re.compile(r"^Event Spell\s+(.+)\s+([01])$")
+SPELL_DISPLAY_NAMES = {
+    "War Stomp": "immolation",
+    "Thornmail": "thornmail",
+    "Choc martial": "shockwave",
+    "Onde de choc": "shockwave",
+    "Kriegsdonner": "war stomp",
+}
 
 KING_UPGRADE_RAWCODES = {
     b"900u": "attack",
     b"800u": "hp",
     b"A00u": "regen",
 }
+KING_UPGRADE_ACTION_FORMS = {
+    (32, 0),
+    (43, 11),
+    (45, 13),
+    (53, 21),
+    (56, 24),
+    (66, 34),
+    (69, 24),
+    (69, 37),
+    (82, 24),
+}
+KING_UPGRADE_DUPLICATE_RAW_WINDOW = 1000
 CANCEL_ORDER_PAYLOAD = bytes.fromhex("08000d0010400008000d00")
 UNIT_CANCEL_SUPPRESSION_RAW_WINDOW = 8192
+RAW_TAIL_SIZE = max(
+    4096,
+    UNIT_CANCEL_SUPPRESSION_RAW_WINDOW,
+    KING_UPGRADE_DUPLICATE_RAW_WINDOW,
+)
 
 
 @dataclass
@@ -80,6 +105,7 @@ class MMDState:
     round_lumber: dict[int, dict[int, int]] = field(default_factory=dict)
     replay_players: dict[int, str] = field(default_factory=dict)
     king_upgrade_counts: dict[int, dict[str, int]] = field(default_factory=dict)
+    king_spells: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -163,6 +189,13 @@ def classify_event(state: MMDState, event: MMDEvent) -> MMDEvent:
 
     elif payload.startswith("init version"):
         event.kind = "init_version"
+
+    elif m := SPELL_EVENT_RE.match(payload):
+        event.kind = "spell"
+        event.pid = int(m.group(2))
+        raw_spell = m.group(1).replace("\\ ", " ")
+        event.value = SPELL_DISPLAY_NAMES.get(raw_spell, raw_spell)
+        state.king_spells[event.pid] = event.value
 
     elif payload.startswith("Event "):
         event.kind = "Event"
@@ -455,17 +488,6 @@ def find_action_for_offset(
     return None
 
 
-def find_action_chunk_for_offset(
-    scan: bytes, raw_offset: int, scan_base: int = 0
-) -> tuple[int, int] | None:
-    action = find_action_for_offset(scan, raw_offset, scan_base)
-    if action is None:
-        return None
-
-    chunk_offset, replay_player_id, _action_start, _action_end = action
-    return chunk_offset, replay_player_id
-
-
 def parse_king_upgrades(
     state: MMDState,
     raw: bytes,
@@ -473,13 +495,32 @@ def parse_king_upgrades(
     scan_base: int = 0,
 ) -> list[KingUpgradeEvent]:
     upgrades: list[KingUpgradeEvent] = []
+    recent: dict[tuple[int, str, bytes], int] = {}
 
     for raw_offset, upgrade, rawcode in iter_king_upgrade_offsets(raw, scan_base):
-        chunk = find_action_chunk_for_offset(raw, raw_offset, scan_base)
-        if chunk is None:
+        action = find_action_for_offset(raw, raw_offset, scan_base)
+        if action is None:
             continue
 
-        _chunk_offset, replay_player_id = chunk
+        _chunk_offset, replay_player_id, action_start, action_end = action
+        action_len = action_end - action_start
+        rel_offset = raw_offset - action_start
+        if (action_len, rel_offset) not in KING_UPGRADE_ACTION_FORMS:
+            continue
+
+        local_action_start = action_start - scan_base
+        local_action_end = action_end - scan_base
+        action_bytes = raw[local_action_start:local_action_end]
+        duplicate_key = (replay_player_id, upgrade, action_bytes)
+        previous_offset = recent.get(duplicate_key)
+        if (
+            previous_offset is not None
+            and raw_offset - previous_offset <= KING_UPGRADE_DUPLICATE_RAW_WINDOW
+        ):
+            recent[duplicate_key] = raw_offset
+            continue
+        recent[duplicate_key] = raw_offset
+
         upgrades.append(
             KingUpgradeEvent(
                 block=block_for_raw_offset(blocks, raw_offset),
@@ -635,11 +676,17 @@ def parse_mmd(raw: bytes, blocks: list[BlockInfo]) -> ReplayAnalysis:
     analysis = ReplayAnalysis(blocks=blocks)
     analysis.replay_players.update(parse_replay_players(raw))
     seen = set()
+    seen_spell_payloads: set[str] = set()
 
     for m in MMD_RE.finditer(raw):
         raw_offset = m.start()
         record_id = int(m.group(1))
         payload = m.group(2).decode("utf-8", errors="replace").strip()
+
+        if payload.startswith("Event Spell "):
+            if payload in seen_spell_payloads:
+                continue
+            seen_spell_payloads.add(payload)
 
         dedup_key = (raw_offset, record_id, payload)
         if dedup_key in seen:
@@ -743,15 +790,10 @@ def parse_new_live_events(
             pending.append(build)
     state.pending_unit_builds = pending
 
-    state.raw_tail = scan[-4096:]
+    state.raw_tail = scan[-RAW_TAIL_SIZE:]
     state.next_raw_offset += len(new_raw)
 
     return events, upgrades, builds
-
-
-def parse_new_mmd_events(state: LiveParseState, new_raw: bytes) -> list[MMDEvent]:
-    events, _upgrades, _builds = parse_new_live_events(state, new_raw)
-    return events
 
 
 def try_read_complete_blocks(path: Path, state: LiveParseState) -> bytes:

@@ -22,6 +22,7 @@ env/
 *.local
 battlenet_id.txt
 local_config.txt
+overlay_positions.json
 
 # Logs and runtime output
 *.log
