@@ -1,146 +1,146 @@
 {
   "beast": {
-    "010h": "gnoll",
-    "210h": "ogre",
-    "410h": "harpy",
-    "610h": "troll fighter",
-    "810h": "grizzly",
-    "A10h": "spawn of dragon"
+    "010h": "Gnoll",
+    "210h": "Ogre",
+    "410h": "Harpy",
+    "610h": "TF",
+    "810h": "Grizzly",
+    "A10h": "SoD"
   },
   "mech": {
-    "M00h": "pewee",
-    "O00h": "infantry",
-    "P00h": "captain",
-    "N00h": "tempest",
-    "Q00h": "cyborg",
-    "S00h": "neotank"
+    "M00h": "Vet",
+    "O00h": "Inf",
+    "P00h": "Capt",
+    "N00h": "Levi",
+    "Q00h": "Cyborg",
+    "S00h": "Neotank"
   },
   "nature": {
-    "C10h": "ent",
-    "E10h": "ranger",
-    "H10h": "sprite",
-    "I10h": "tree of travel",
-    "K10h": "halfbreed",
-    "M10h": "yggdrasil"
+    "C10h": "Ent",
+    "E10h": "Ranger",
+    "H10h": "Sprite",
+    "I10h": "ToT",
+    "K10h": "Halfbreed",
+    "M10h": "Ygg"
   },
   "shadow": {
-    "P10h": "bone warrior",
-    "T10h": "spitter",
-    "V10h": "gateguard",
-    "Z10h": "overseer",
-    "X10h": "nightmare",
-    "120h": "lord of death"
+    "P10h": "Skele",
+    "T10h": "Spit",
+    "V10h": "GG",
+    "Z10h": "Overseer",
+    "X10h": "Nightmare",
+    "120h": "LoD"
   },
   "element": {
-    "040h": "proton",
-    "240h": "aqua",
-    "440h": "watcher",
-    "640h": "mudman",
-    "840h": "disciple",
-    "A40h": "seer of darkness"
+    "040h": "Proton",
+    "240h": "Aqua",
+    "440h": "Watcher",
+    "640h": "Mudman",
+    "840h": "Disciple",
+    "A40h": "Seer"
   },
   "ghost": {
-    "N50h": "spectre",
-    "S50h": "wanderer",
-    "X50h": "phantom",
-    "R50h": "outcast",
-    "V50h": "apparition",
-    "Z50h": "dark priest"
+    "N50h": "Spectre",
+    "S50h": "Wanderer",
+    "X50h": "Phantom",
+    "R50h": "Outcast",
+    "V50h": "Apparition",
+    "Z50h": "DP"
   },
   "demihuman": {
-    "J60h": "goblin scientist",
-    "K60h": "peon",
-    "M60h": "tribesman",
-    "O60h": "medicine man",
-    "Q60h": "harlot",
-    "S60h": "bigfoot"
+    "J60h": "Engi",
+    "K60h": "Peon",
+    "M60h": "Tribesman",
+    "O60h": "Oracle",
+    "Q60h": "Harlot",
+    "S60h": "Bigfoot"
   },
   "marine": {
-    "J70h": "hatchling",
-    "O70h": "egg",
-    "Q70h": "crab",
-    "S70h": "mermaid",
-    "U70h": "komodo",
-    "W70h": "sea giant"
+    "J70h": "Hatchling",
+    "O70h": "Egg",
+    "Q70h": "Crab",
+    "S70h": "Mermaid",
+    "U70h": "Komodo",
+    "W70h": "SG"
   },
   "arctic": {
-    "CB0h": "tuskar",
-    "EB0h": "frost wolf",
-    "HB0h": "ice troll",
-    "JB0h": "polar bear",
-    "MB0h": "wandigoo",
-    "OB0h": "frost dragon"
+    "CB0h": "Tuskar",
+    "EB0h": "FW",
+    "HB0h": "Ice",
+    "JB0h": "Polar",
+    "MB0h": "Wandigoo",
+    "OB0h": "Frost Dragon"
   },
   "goblin": {
-    "8A0h": "landmine",
-    "EA0h": "geomancer",
-    "BA0h": "turret",
-    "HA0h": "helicopter",
-    "LA0h": "alchemist",
-    "RA0h": "steamroller"
+    "8A0h": "Mine",
+    "EA0h": "Clock",
+    "BA0h": "Turret",
+    "HA0h": "Heli",
+    "LA0h": "Alch",
+    "RA0h": "Steam"
   },
   "paladin": {
-    "L90h": "peasant",
-    "W90h": "archer",
-    "N90h": "footman",
-    "R90h": "priest",
-    "T90h": "knight",
-    "3A0h": "dragonhawk"
+    "L90h": "Peasant",
+    "W90h": "Archer",
+    "N90h": "Footman",
+    "R90h": "Priest",
+    "T90h": "Knight",
+    "3A0h": "DH"
   },
   "elf": {
-    "F80h": "colt",
-    "H80h": "crusader",
-    "N80h": "sentry",
-    "Q80h": "prisoner",
-    "V80h": "druid",
-    "090h": "moonguard"
+    "F80h": "Colt",
+    "H80h": "Crusader",
+    "N80h": "Sentry",
+    "Q80h": "Prisoner",
+    "V80h": "Druid",
+    "090h": "MG"
   },
   "orc": {
-    "FB0h": "orc warrior",
-    "VB0h": "warlock",
-    "XB0h": "raider",
-    "4C0h": "witch doctor",
-    "5C0h": "wyvern",
-    "9C0h": "warchief"
+    "FB0h": "Orc",
+    "VB0h": "Warlock",
+    "XB0h": "Raider",
+    "4C0h": "Witch Doctor",
+    "5C0h": "Wyvern",
+    "9C0h": "Warchief"
   },
   "undead": {
-    "FC0h": "acolyte",
-    "IC0h": "ghoul",
-    "OC0h": "wagon",
-    "QC0h": "necro",
-    "WC0h": "zombie",
-    "0D0h": "guardian of death"
+    "FC0h": "Aco",
+    "IC0h": "Ghoul",
+    "OC0h": "Wagon",
+    "QC0h": "Necro",
+    "WC0h": "Zombie",
+    "0D0h": "GoD"
   },
   "darkness": {
-    "XD0h": "parasite",
-    "WD0h": "corrupted ent",
-    "ZD0h": "malformation",
-    "2E0h": "void dragon",
-    "QD0h": "time stealer",
-    "0E0h": "ambassador"
+    "XD0h": "Para",
+    "WD0h": "CEnt",
+    "ZD0h": "Malf",
+    "2E0h": "Void",
+    "QD0h": "TS",
+    "0E0h": "AoD"
   },
   "pirate": {
-    "690h": "parrot",
-    "A90h": "landlubber",
-    "5A0h": "cannon",
-    "FD0h": "drunk pirate",
-    "ZA0h": "ship",
-    "AE0h": "flamebeard"
+    "690h": "Parrot",
+    "A90h": "Lubber",
+    "5A0h": "Cannon",
+    "FD0h": "Pirate",
+    "ZA0h": "Ship",
+    "AE0h": "FB"
   },
   "dwarf": {
-    "3B0h": "rat",
-    "4B0h": "dwarf fighter",
-    "6B0h": "sniper",
-    "8B0h": "blacksmith",
-    "AB0h": "monk",
-    "QB0h": "dwarf king"
+    "3B0h": "Rat",
+    "4B0h": "DF",
+    "6B0h": "Sniper",
+    "8B0h": "BS",
+    "AB0h": "Monk",
+    "QB0h": "DK"
   },
   "jungle": {
-    "VE0h": "snake",
-    "UE0h": "terrain",
-    "WE0h": "monkey",
-    "XE0h": "tick",
-    "YE0h": "mystic",
-    "ZE0h": "cat"
+    "VE0h": "Snake",
+    "UE0h": "Terrain",
+    "WE0h": "Monkey",
+    "XE0h": "Tick",
+    "YE0h": "Mystic",
+    "ZE0h": "Cat"
   }
 }

@@ -15,11 +15,11 @@ FLAGP_RE = re.compile(r"^FlagP\s+(\d+)\s+(.+)$")
 ROUND_LUMBER_RE = re.compile(r"^round_lumber_(\d+)$")
 SPELL_EVENT_RE = re.compile(r"^Event Spell\s+(.+)\s+([01])$")
 SPELL_DISPLAY_NAMES = {
-    "War Stomp": "immolation",
-    "Thornmail": "thornmail",
-    "Choc martial": "shockwave",
-    "Onde de choc": "shockwave",
-    "Kriegsdonner": "war stomp",
+    "War Stomp": "Immolation",
+    "Thornmail": "Thornmail",
+    "Choc martial": "Shockwave",
+    "Onde de choc": "Shockwave",
+    "Kriegsdonner": "Stomp",
 }
 
 KING_UPGRADE_RAWCODES = {

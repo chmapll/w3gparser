@@ -154,7 +154,7 @@ def render_units_section(
     for build in sorted(builds, key=lambda event: event.raw_offset):
         player = player_label(state, build.mmd_pid, build.replay_player_id)
         unit = unit_catalog.get(build.rawcode)
-        lines.append(f"{player}: built {unit.name if unit else 'unknown unit'}")
+        lines.append(f"{player}: {unit.name if unit else 'unknown unit'}")
 
     return "\n".join(lines) if lines else None
 
@@ -178,10 +178,7 @@ def render_king_upgrades_section(
     }
 
     lines = [
-        " | ".join(
-            f"{upgrade}: {totals[upgrade]}"
-            for upgrade in ("attack", "regen", "hp")
-        )
+        " / ".join(str(totals[upgrade]) for upgrade in ("hp", "attack", "regen"))
     ]
 
     spell_parts = []
@@ -191,6 +188,6 @@ def render_king_upgrades_section(
     else:
         spell_parts.append(f"T1 {state.king_spells.get(0, 'NONE')}")
         spell_parts.append(f"T2 {state.king_spells.get(1, 'NONE')}")
-    lines.append(f"spell: {' | '.join(spell_parts)}")
+    lines.append(" | ".join(spell_parts))
 
     return "\n".join(lines)
