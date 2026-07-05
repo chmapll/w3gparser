@@ -9,9 +9,11 @@ from w3g_display import (
     UnitInfo,
     event_matches_team,
     load_unit_catalog,
+    load_send_names,
     player_label,
     render_king_upgrades_section,
     render_overall_rolls,
+    render_sends_section,
     render_units_section,
     update_roll_state,
 )
@@ -19,6 +21,7 @@ from w3g_mmd_core import (
     KingUpgradeEvent,
     LiveParseState,
     MMDEvent,
+    SendEvent,
     UnitBuildEvent,
     parse_new_live_events,
     try_read_complete_blocks,
@@ -44,19 +47,22 @@ def render_default_output_block(
     events: list[MMDEvent],
     upgrades: list[KingUpgradeEvent],
     builds: list[UnitBuildEvent],
+    sends: list[SendEvent],
     unit_catalog: dict[str, UnitInfo],
+    send_names: dict[str, str],
     only_t1: bool,
     only_t2: bool,
 ) -> str | None:
     update_roll_state(roll_state, builds, unit_catalog)
     round_lumber_sections = render_round_lumber_sections(events)
 
-    if not builds and not upgrades and not round_lumber_sections:
+    if not builds and not sends and not upgrades and not round_lumber_sections:
         return None
 
     sections = [
         ("Overall rolls", render_overall_rolls(roll_state, only_t1, only_t2)),
         ("Units", render_units_section(state, builds, unit_catalog)),
+        ("Sends", render_sends_section(state, sends, send_names)),
     ]
     sections.extend(round_lumber_sections)
     sections.append(
@@ -78,7 +84,7 @@ def render_default_output_block(
 
     block_numbers = [
         item.block
-        for item in [*events, *upgrades, *builds]
+        for item in [*events, *upgrades, *builds, *sends]
         if item.block >= 0
     ]
     if block_numbers:
@@ -138,6 +144,21 @@ def format_unit_build(
     return f"{player}: built {unit}"
 
 
+def format_send(
+    state: LiveParseState,
+    event: SendEvent,
+    send_names: dict[str, str],
+    verbose: bool,
+) -> str:
+    player = player_label(state, event.mmd_pid, event.replay_player_id, verbose)
+    send_name = send_names.get(event.rawcode)
+
+    if verbose:
+        send = f"{send_name} ({event.rawcode})" if send_name else event.rawcode
+        return f"[block {event.block}] {player}: send {send}"
+    return f"{player}: send {send_name if send_name else event.rawcode}"
+
+
 def follow(
     path: Path,
     interval: float,
@@ -147,6 +168,7 @@ def follow(
 ):
     state = LiveParseState()
     unit_catalog = load_unit_catalog()
+    send_names = load_send_names()
     unit_names = {rawcode: info.name for rawcode, info in unit_catalog.items()}
     roll_state = RollState()
 
@@ -168,7 +190,9 @@ def follow(
             new_raw = try_read_complete_blocks(path, state)
 
             if new_raw:
-                events, upgrades, builds = parse_new_live_events(state, new_raw)
+                events, upgrades, builds, sends, _sells = parse_new_live_events(
+                    state, new_raw
+                )
                 upgrades = [
                     upgrade
                     for upgrade in upgrades
@@ -179,16 +203,23 @@ def follow(
                     for build in builds
                     if event_matches_team(build, only_t1, only_t2)
                 ]
+                sends = [
+                    send
+                    for send in sends
+                    if event_matches_team(send, only_t1, only_t2)
+                ]
 
                 if verbose:
                     for record in sorted(
-                        [*events, *upgrades, *builds],
+                        [*events, *upgrades, *builds, *sends],
                         key=lambda item: item.raw_offset,
                     ):
                         if isinstance(record, MMDEvent):
                             line = format_event(state, record, verbose)
                         elif isinstance(record, KingUpgradeEvent):
                             line = format_king_upgrade(state, record, verbose)
+                        elif isinstance(record, SendEvent):
+                            line = format_send(state, record, send_names, verbose)
                         else:
                             line = format_unit_build(
                                 state, record, unit_names, verbose
@@ -203,7 +234,9 @@ def follow(
                         events,
                         upgrades,
                         builds,
+                        sends,
                         unit_catalog,
+                        send_names,
                         only_t1,
                         only_t2,
                     )
@@ -232,12 +265,12 @@ def main():
     team_filter.add_argument(
         "--only-t1",
         action="store_true",
-        help="only display king upgrades and unit builds from P0-P3",
+        help="only display king upgrades, unit builds, and sends from P0-P3",
     )
     team_filter.add_argument(
         "--only-t2",
         action="store_true",
-        help="only display king upgrades and unit builds from P4-P7",
+        help="only display king upgrades, unit builds, and sends from P4-P7",
     )
     args = ap.parse_args()
 

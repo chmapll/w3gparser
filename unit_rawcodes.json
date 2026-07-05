@@ -13,14 +13,14 @@
     "P00h": "Capt",
     "N00h": "Levi",
     "Q00h": "Cyborg",
-    "S00h": "Neotank"
+    "S00h": "Neo"
   },
   "nature": {
     "C10h": "Ent",
     "E10h": "Ranger",
     "H10h": "Sprite",
     "I10h": "ToT",
-    "K10h": "Halfbreed",
+    "K10h": "HB",
     "M10h": "Ygg"
   },
   "shadow": {
@@ -28,7 +28,7 @@
     "T10h": "Spit",
     "V10h": "GG",
     "Z10h": "Overseer",
-    "X10h": "Nightmare",
+    "X10h": "NM",
     "120h": "LoD"
   },
   "element": {
@@ -36,27 +36,27 @@
     "240h": "Aqua",
     "440h": "Watcher",
     "640h": "Mudman",
-    "840h": "Disciple",
+    "840h": "Disc",
     "A40h": "Seer"
   },
   "ghost": {
-    "N50h": "Spectre",
-    "S50h": "Wanderer",
+    "N50h": "Spec",
+    "S50h": "SoV",
     "X50h": "Phantom",
     "R50h": "Outcast",
-    "V50h": "Apparition",
+    "V50h": "Appa",
     "Z50h": "DP"
   },
   "demihuman": {
     "J60h": "Engi",
     "K60h": "Peon",
-    "M60h": "Tribesman",
+    "M60h": "Tribes",
     "O60h": "Oracle",
     "Q60h": "Harlot",
     "S60h": "Bigfoot"
   },
   "marine": {
-    "J70h": "Hatchling",
+    "J70h": "Defiler",
     "O70h": "Egg",
     "Q70h": "Crab",
     "S70h": "Mermaid",
@@ -69,7 +69,7 @@
     "HB0h": "Ice",
     "JB0h": "Polar",
     "MB0h": "Wandigoo",
-    "OB0h": "Frost Dragon"
+    "OB0h": "YFD"
   },
   "goblin": {
     "8A0h": "Mine",
@@ -99,9 +99,9 @@
     "FB0h": "Orc",
     "VB0h": "Warlock",
     "XB0h": "Raider",
-    "4C0h": "Witch Doctor",
+    "4C0h": "YWD",
     "5C0h": "Wyvern",
-    "9C0h": "Warchief"
+    "9C0h": "WC"
   },
   "undead": {
     "FC0h": "Aco",

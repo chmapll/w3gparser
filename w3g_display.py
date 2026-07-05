@@ -6,7 +6,9 @@ from w3g_mmd_core import (
     KingUpgradeEvent,
     LiveParseState,
     MMDEvent,
+    SendEvent,
     UnitBuildEvent,
+    UnitSellEvent,
 )
 
 UPGRADE_CAPS = {
@@ -15,12 +17,19 @@ UPGRADE_CAPS = {
     "hp": 20,
 }
 UNIT_RAWCODES_PATH = Path(__file__).with_name("unit_rawcodes.json")
+SEND_RAWCODES_PATH = Path(__file__).with_name("send_rawcodes.json")
 
 
 @dataclass
 class UnitInfo:
     name: str
     tier: int | None
+
+
+@dataclass
+class SendInfo:
+    name: str
+    value: int | None
 
 
 @dataclass
@@ -44,6 +53,45 @@ def load_unit_catalog() -> dict[str, UnitInfo]:
     return catalog
 
 
+def load_send_catalog() -> dict[str, SendInfo]:
+    try:
+        sends = json.loads(SEND_RAWCODES_PATH.read_text())
+    except FileNotFoundError:
+        return {}
+
+    if not isinstance(sends, dict):
+        return {}
+
+    catalog = {}
+    for rawcode, data in sends.items():
+        if not isinstance(rawcode, str):
+            continue
+
+        if isinstance(data, str):
+            catalog[rawcode] = SendInfo(name=data, value=None)
+            continue
+
+        if not isinstance(data, dict):
+            continue
+
+        name = data.get("name")
+        value = data.get("value")
+        if not isinstance(name, str):
+            continue
+        if not isinstance(value, int):
+            value = None
+        catalog[rawcode] = SendInfo(name=name, value=value)
+
+    return catalog
+
+
+def load_send_names() -> dict[str, str]:
+    return {
+        rawcode: info.name
+        for rawcode, info in load_send_catalog().items()
+    }
+
+
 def team_pid_range(only_t1: bool, only_t2: bool) -> range:
     if only_t1:
         return range(0, 4)
@@ -53,7 +101,9 @@ def team_pid_range(only_t1: bool, only_t2: bool) -> range:
 
 
 def event_matches_team(
-    event: KingUpgradeEvent | UnitBuildEvent, only_t1: bool, only_t2: bool
+    event: KingUpgradeEvent | UnitBuildEvent | SendEvent | UnitSellEvent,
+    only_t1: bool,
+    only_t2: bool,
 ) -> bool:
     if event.mmd_pid is None:
         return not (only_t1 or only_t2)
@@ -155,6 +205,20 @@ def render_units_section(
         player = player_label(state, build.mmd_pid, build.replay_player_id)
         unit = unit_catalog.get(build.rawcode)
         lines.append(f"{player}: {unit.name if unit else 'unknown unit'}")
+
+    return "\n".join(lines) if lines else None
+
+
+def render_sends_section(
+    state: LiveParseState,
+    sends: list[SendEvent],
+    send_names: dict[str, str],
+) -> str | None:
+    lines = []
+
+    for send in sorted(sends, key=lambda event: event.raw_offset):
+        player = player_label(state, send.mmd_pid, send.replay_player_id)
+        lines.append(f"{player}: {send_names.get(send.rawcode, send.rawcode)}")
 
     return "\n".join(lines) if lines else None
 

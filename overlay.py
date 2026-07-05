@@ -9,16 +9,20 @@ from pathlib import Path
 from replay_paths import resolve_replay_path
 from w3g_display import (
     RollState,
+    SendInfo,
     UnitInfo,
     UPGRADE_CAPS,
     event_matches_team,
+    load_send_catalog,
     load_unit_catalog,
     team_pid_range,
     update_roll_state,
 )
 from w3g_mmd_core import (
     LiveParseState,
+    SendEvent,
     UnitBuildEvent,
+    UnitSellEvent,
     parse_new_live_events,
     try_read_complete_blocks,
 )
@@ -28,6 +32,7 @@ TEXT_COLOR = "white"
 OUTLINE_COLOR = "black"
 TEXT_PAD_X = 10
 TEXT_PAD_Y = 8
+APP_ICON_PATH = Path(__file__).with_name("assets").joinpath("app_icon.png")
 POSITION_STATE_PATH = Path(__file__).with_name("overlay_positions.json")
 GEOMETRY_RE = re.compile(r"^(?:(\d+)x(\d+))?([+-]\d+)([+-]\d+)$")
 TIER_COLORS = {
@@ -38,12 +43,25 @@ TIER_COLORS = {
     4: "#ffad42",
     5: "#ff4d4d",
 }
+PLAYER_COLORS = {
+    0: "#ff4d4d",
+    1: "#55aaff",
+    2: "#40e0d0",
+    3: "#b36bff",
+    4: "#ffe45c",
+    5: "#ffad42",
+    6: "#66dd66",
+    7: "#ff8ccf",
+}
 KING_UPGRADE_COLORS = {
     "hp": "#ff4d4d",
     "attack": "#ffe45c",
     "regen": "#66dd66",
 }
 LUMBER_VALUE_COLOR = "#66dd66"
+SEND_COLOR = "#ff4d4d"
+SEND_DIM_COLOR = "#8a3333"
+DIM_TEXT_COLOR = "#888888"
 
 
 @dataclass
@@ -51,6 +69,7 @@ class OverlayState:
     parser: LiveParseState = field(default_factory=LiveParseState)
     rolls: RollState = field(default_factory=RollState)
     recent_units: list[UnitBuildEvent] = field(default_factory=list)
+    recent_sends: list[SendEvent] = field(default_factory=list)
     latest_block: int = -1
 
 
@@ -65,11 +84,17 @@ class HudWindow:
         transparent_mode: str,
         outline_width: int,
         on_move,
+        icon_image: tk.PhotoImage | None = None,
     ):
         self.key = key
         self.on_move = on_move
         self.window = tk.Toplevel(master)
         self.window.title(title)
+        if icon_image is not None:
+            try:
+                self.window.iconphoto(False, icon_image)
+            except tk.TclError:
+                pass
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
         self.window.geometry(geometry)
@@ -217,15 +242,10 @@ class HudWindow:
 
 def render_roll_overlay(
     overlay_state: OverlayState,
-    unit_catalog: dict[str, UnitInfo],
     only_t1: bool,
     only_t2: bool,
 ) -> list[list[tuple[str, str]]]:
     lines: list[list[tuple[str, str]]] = [[("ROLLS", TEXT_COLOR)]]
-    colors_by_name = {
-        info.name: TIER_COLORS.get(info.tier, TEXT_COLOR)
-        for info in unit_catalog.values()
-    }
 
     for pid in team_pid_range(only_t1, only_t2):
         rolls = overlay_state.rolls.rolls_by_pid.get(pid)
@@ -240,7 +260,7 @@ def render_roll_overlay(
                 if i:
                     segments.append((", ", TEXT_COLOR))
                 value = unit if unit is not None else "??"
-                segments.append((value, colors_by_name.get(value, TEXT_COLOR)))
+                segments.append((value, PLAYER_COLORS.get(pid, TEXT_COLOR)))
             segments.append(("]", TEXT_COLOR))
             lines.append(segments)
 
@@ -280,6 +300,7 @@ def render_unit_overlay(
 
         unit = unit_catalog.get(build.rawcode)
         unit_name = unit.name if unit else "unknown unit"
+        unit_color = PLAYER_COLORS.get(player_id, TEXT_COLOR)
         player_units = grouped.setdefault(player_id, {})
         data = player_units.setdefault(
             build.rawcode,
@@ -288,7 +309,7 @@ def render_unit_overlay(
                 "first": build.raw_offset,
                 "last": build.raw_offset,
                 "name": unit_name,
-                "color": TIER_COLORS.get(unit.tier, TEXT_COLOR) if unit else TEXT_COLOR,
+                "color": unit_color,
             },
         )
         data["count"] = int(data["count"]) + 1
@@ -309,6 +330,90 @@ def render_unit_overlay(
                 ]
             )
         lines.append([])
+
+    while lines and lines[-1] == []:
+        lines.pop()
+    return lines
+
+
+def render_send_overlay(
+    overlay_state: OverlayState,
+    send_catalog: dict[str, SendInfo],
+    only_t1: bool,
+    only_t2: bool,
+    block_window: int,
+    max_sends_per_player: int,
+) -> list[list[tuple[str, str]]]:
+    if overlay_state.latest_block < 0:
+        return [[("SENDS", TEXT_COLOR)], [("Waiting...", TEXT_COLOR)]]
+
+    min_block = max(0, overlay_state.latest_block - block_window)
+    visible_sends = [
+        send
+        for send in overlay_state.recent_sends
+        if send.block >= min_block and event_matches_team(send, only_t1, only_t2)
+    ]
+    if not visible_sends:
+        return [
+            [(f"SENDS  blocks {min_block}-{overlay_state.latest_block}", TEXT_COLOR)],
+            [("Waiting...", TEXT_COLOR)],
+        ]
+
+    dim_after_blocks = max(1, block_window // 2)
+    grouped: dict[int, dict[str, dict[str, int]]] = {}
+    for send in sorted(visible_sends, key=lambda item: item.raw_offset):
+        player_id = send.mmd_pid
+        if player_id is None:
+            continue
+
+        player_sends = grouped.setdefault(player_id, {})
+        data = player_sends.setdefault(
+            send.rawcode,
+            {"count": 0, "last": send.raw_offset, "last_block": send.block},
+        )
+        data["count"] += 1
+        data["last"] = send.raw_offset
+        data["last_block"] = send.block
+
+    lines: list[list[tuple[str, str]]] = [
+        [(f"SENDS  blocks {min_block}-{overlay_state.latest_block}", TEXT_COLOR)]
+    ]
+    panel_total_value = 0
+    panel_has_unknown_value = False
+
+    for player_sends in grouped.values():
+        for rawcode, data in player_sends.items():
+            send_info = send_catalog.get(rawcode)
+            if send_info is not None and send_info.value is not None:
+                panel_total_value += send_info.value * data["count"]
+            else:
+                panel_has_unknown_value = True
+
+    total_text = f"TOTAL: {panel_total_value}"
+    if panel_has_unknown_value:
+        total_text += "+?"
+    lines.append([(total_text, LUMBER_VALUE_COLOR)])
+
+    for pid in sorted(grouped):
+        sends = sorted(grouped[pid].items(), key=lambda item: item[1]["last"])
+        segments: list[tuple[str, str]] = [(f"P{pid}: ", TEXT_COLOR)]
+
+        for i, (rawcode, data) in enumerate(sends[-max_sends_per_player:]):
+            if i:
+                segments.append((", ", TEXT_COLOR))
+
+            age = overlay_state.latest_block - data["last_block"]
+            send_color = SEND_DIM_COLOR if age > dim_after_blocks else SEND_COLOR
+            count_color = DIM_TEXT_COLOR if age > dim_after_blocks else TEXT_COLOR
+            suffix = f" x{data['count']}" if data["count"] > 1 else ""
+            send_info = send_catalog.get(rawcode)
+            send_name = send_info.name if send_info else rawcode
+
+            segments.append((send_name, send_color))
+            if suffix:
+                segments.append((suffix, count_color))
+
+        lines.append(segments)
 
     while lines and lines[-1] == []:
         lines.pop()
@@ -408,18 +513,46 @@ def trim_recent_units(overlay_state: OverlayState, block_window: int):
     ]
 
 
+def trim_recent_sends(overlay_state: OverlayState, block_window: int):
+    if overlay_state.latest_block < 0:
+        return
+
+    min_block = max(0, overlay_state.latest_block - block_window)
+    overlay_state.recent_sends = [
+        send for send in overlay_state.recent_sends if send.block >= min_block
+    ]
+
+
+def remove_sold_units(overlay_state: OverlayState, sells: list[UnitSellEvent]):
+    for sell in sorted(sells, key=lambda event: event.raw_offset):
+        for i in range(len(overlay_state.recent_units) - 1, -1, -1):
+            build = overlay_state.recent_units[i]
+            if build.raw_offset >= sell.raw_offset:
+                continue
+            if build.replay_player_id != sell.replay_player_id:
+                continue
+            if build.rawcode != sell.rawcode:
+                continue
+
+            del overlay_state.recent_units[i]
+            break
+
+
 def refresh_windows(
     windows: dict[str, HudWindow],
     overlay_state: OverlayState,
     unit_catalog: dict[str, UnitInfo],
+    send_catalog: dict[str, SendInfo],
     only_t1: bool,
     only_t2: bool,
     block_window: int,
     max_units_per_player: int,
+    send_block_window: int,
+    max_sends_per_player: int,
 ):
     if "rolls" in windows:
         windows["rolls"].set_segments(
-            render_roll_overlay(overlay_state, unit_catalog, only_t1, only_t2)
+            render_roll_overlay(overlay_state, only_t1, only_t2)
         )
     if "units" in windows:
         windows["units"].set_segments(
@@ -430,6 +563,17 @@ def refresh_windows(
                 only_t2,
                 block_window,
                 max_units_per_player,
+            )
+        )
+    if "sends" in windows:
+        windows["sends"].set_segments(
+            render_send_overlay(
+                overlay_state,
+                send_catalog,
+                only_t1,
+                only_t2,
+                send_block_window,
+                max_sends_per_player,
             )
         )
     if "lumber" in windows:
@@ -470,16 +614,28 @@ def save_window_positions(positions: dict[str, str]):
     )
 
 
+def load_app_icon(root: tk.Tk) -> tk.PhotoImage | None:
+    try:
+        icon = tk.PhotoImage(master=root, file=APP_ICON_PATH)
+        root.iconphoto(True, icon)
+        return icon
+    except tk.TclError:
+        return None
+
+
 def poll_replay(
     root: tk.Tk,
     replay: Path,
     overlay_state: OverlayState,
     windows: dict[str, HudWindow],
     unit_catalog: dict[str, UnitInfo],
+    send_catalog: dict[str, SendInfo],
     only_t1: bool,
     only_t2: bool,
     block_window: int,
     max_units_per_player: int,
+    send_block_window: int,
+    max_sends_per_player: int,
     interval_ms: int,
 ):
     try:
@@ -488,7 +644,9 @@ def poll_replay(
         new_raw = b""
 
     if new_raw:
-        events, upgrades, builds = parse_new_live_events(overlay_state.parser, new_raw)
+        events, upgrades, builds, sends, sells = parse_new_live_events(
+            overlay_state.parser, new_raw
+        )
         upgrades = [
             upgrade
             for upgrade in upgrades
@@ -497,20 +655,34 @@ def poll_replay(
         builds = [
             build for build in builds if event_matches_team(build, only_t1, only_t2)
         ]
+        sends = [
+            send for send in sends if event_matches_team(send, only_t1, only_t2)
+        ]
+        sells = [
+            sell for sell in sells if event_matches_team(sell, only_t1, only_t2)
+        ]
 
-        update_latest_block(overlay_state, [*events, *upgrades, *builds])
+        update_latest_block(
+            overlay_state, [*events, *upgrades, *builds, *sends, *sells]
+        )
         update_roll_state(overlay_state.rolls, builds, unit_catalog)
         overlay_state.recent_units.extend(builds)
+        overlay_state.recent_sends.extend(sends)
+        remove_sold_units(overlay_state, sells)
         trim_recent_units(overlay_state, block_window)
+        trim_recent_sends(overlay_state, send_block_window)
 
     refresh_windows(
         windows,
         overlay_state,
         unit_catalog,
+        send_catalog,
         only_t1,
         only_t2,
         block_window,
         max_units_per_player,
+        send_block_window,
+        max_sends_per_player,
     )
     root.after(
         interval_ms,
@@ -520,10 +692,13 @@ def poll_replay(
         overlay_state,
         windows,
         unit_catalog,
+        send_catalog,
         only_t1,
         only_t2,
         block_window,
         max_units_per_player,
+        send_block_window,
+        max_sends_per_player,
         interval_ms,
     )
 
@@ -533,6 +708,7 @@ def make_windows(
     args,
     positions: dict[str, str],
     remember_position,
+    icon_image: tk.PhotoImage | None,
 ) -> dict[str, HudWindow]:
     windows = {}
     if args.rolls:
@@ -545,6 +721,7 @@ def make_windows(
             args.transparent_mode,
             args.outline_width,
             remember_position,
+            icon_image,
         )
     if args.units:
         windows["units"] = HudWindow(
@@ -556,6 +733,19 @@ def make_windows(
             args.transparent_mode,
             args.outline_width,
             remember_position,
+            icon_image,
+        )
+    if args.sends:
+        windows["sends"] = HudWindow(
+            root,
+            "sends",
+            "SENDS",
+            positions.get("sends", "380x220+430+250"),
+            args.font_size,
+            args.transparent_mode,
+            args.outline_width,
+            remember_position,
+            icon_image,
         )
     if args.lumber:
         windows["lumber"] = HudWindow(
@@ -567,6 +757,7 @@ def make_windows(
             args.transparent_mode,
             args.outline_width,
             remember_position,
+            icon_image,
         )
     if args.king:
         windows["king"] = HudWindow(
@@ -578,6 +769,7 @@ def make_windows(
             args.transparent_mode,
             args.outline_width,
             remember_position,
+            icon_image,
         )
     return windows
 
@@ -601,6 +793,8 @@ def main():
     )
     ap.add_argument("--unit-block-window", type=int, default=20)
     ap.add_argument("--max-units-per-player", type=int, default=6)
+    ap.add_argument("--send-block-window", type=int, default=40)
+    ap.add_argument("--max-sends-per-player", type=int, default=6)
 
     team_filter = ap.add_mutually_exclusive_group()
     team_filter.add_argument("--only-t1", action="store_true")
@@ -608,15 +802,17 @@ def main():
 
     ap.add_argument("--rolls", action="store_true")
     ap.add_argument("--units", action="store_true")
+    ap.add_argument("--sends", action="store_true")
     ap.add_argument("--lumber", action="store_true")
     ap.add_argument("--king", action="store_true")
     args = ap.parse_args()
 
-    if not any((args.rolls, args.units, args.lumber, args.king)):
-        args.rolls = args.units = args.lumber = args.king = True
+    if not any((args.rolls, args.units, args.sends, args.lumber, args.king)):
+        args.rolls = args.units = args.sends = args.lumber = args.king = True
 
     replay = resolve_replay_path(args.replay)
     unit_catalog = load_unit_catalog()
+    send_catalog = load_send_catalog()
     overlay_state = OverlayState()
     positions = load_window_positions()
 
@@ -625,8 +821,10 @@ def main():
         save_window_positions(positions)
 
     root = tk.Tk()
+    icon_image = load_app_icon(root)
     root.withdraw()
-    windows = make_windows(root, args, positions, remember_position)
+    windows = make_windows(root, args, positions, remember_position, icon_image)
+    root._app_icon_image = icon_image
 
     def save_and_close():
         for key, window in windows.items():
@@ -641,10 +839,13 @@ def main():
         windows,
         overlay_state,
         unit_catalog,
+        send_catalog,
         args.only_t1,
         args.only_t2,
         args.unit_block_window,
         args.max_units_per_player,
+        args.send_block_window,
+        args.max_sends_per_player,
     )
     keep_windows_on_top(root, windows)
 
@@ -656,10 +857,13 @@ def main():
         overlay_state,
         windows,
         unit_catalog,
+        send_catalog,
         args.only_t1,
         args.only_t2,
         args.unit_block_window,
         args.max_units_per_player,
+        args.send_block_window,
+        args.max_sends_per_player,
         int(args.interval * 1000),
     )
     root.mainloop()

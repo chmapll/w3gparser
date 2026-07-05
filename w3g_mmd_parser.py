@@ -6,8 +6,10 @@ from replay_paths import resolve_replay_path
 from w3g_display import (
     RollState,
     load_unit_catalog,
+    load_send_names,
     render_king_upgrades_section,
     render_overall_rolls,
+    render_sends_section,
     render_units_section,
     spell_matches_team,
     team_pid_range,
@@ -22,6 +24,7 @@ from w3g_mmd_core import (
     decompress_blocks,
     dump_block,
     parse_mmd,
+    record_king_spell,
 )
 
 
@@ -151,6 +154,7 @@ def player_visible(event, only_t1: bool, only_t2: bool) -> bool:
 
 def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str:
     unit_catalog = load_unit_catalog()
+    send_names = load_send_names()
     state = LiveParseState(
         players=analysis.players,
         replay_players=analysis.replay_players,
@@ -160,6 +164,11 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
         build
         for build in analysis.unit_builds
         if player_visible(build, only_t1, only_t2)
+    ]
+    visible_sends = [
+        send
+        for send in analysis.sends
+        if player_visible(send, only_t1, only_t2)
     ]
     roll_state = RollState()
     update_roll_state(roll_state, visible_builds, unit_catalog)
@@ -172,7 +181,10 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
     rounds = round_lumber_events(analysis)
     previous_offset = -1
     cumulative_upgrade_counts: dict[int, dict[str, int]] = {}
-    cumulative_spells: dict[int, str] = {}
+    cumulative_spell_state = LiveParseState(
+        players=analysis.players,
+        replay_players=analysis.replay_players,
+    )
 
     for round_num, lumber_events in rounds:
         round_end = max(event.raw_offset for event in lumber_events)
@@ -180,6 +192,11 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
             build
             for build in visible_builds
             if event_in_window(build, previous_offset, round_end)
+        ]
+        round_sends = [
+            send
+            for send in visible_sends
+            if event_in_window(send, previous_offset, round_end)
         ]
         round_upgrades = [
             upgrade
@@ -202,19 +219,28 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
             counts[upgrade.upgrade] = counts.get(upgrade.upgrade, 0) + 1
 
         for spell in sorted(round_spells, key=lambda item: item.raw_offset):
-            if spell.pid is None or spell.value is None:
-                continue
-            cumulative_spells[spell.pid] = spell.value
+            record_king_spell(cumulative_spell_state, spell)
 
         state.king_upgrade_counts = cumulative_upgrade_counts
-        state.king_spells = cumulative_spells
+        state.king_spells = cumulative_spell_state.king_spells
+        state.king_spell_priorities = cumulative_spell_state.king_spell_priorities
         round_parts = []
-        block_items = [*round_builds, *lumber_events, *round_upgrades, *round_spells]
+        block_items = [
+            *round_builds,
+            *round_sends,
+            *lumber_events,
+            *round_upgrades,
+            *round_spells,
+        ]
         heading = f"Round {round_num}  {block_range_for_items(block_items)}"
 
         units = render_units_section(state, round_builds, unit_catalog)
         if units:
             round_parts.append(section("Units", units))
+
+        sends = render_sends_section(state, round_sends, send_names)
+        if sends:
+            round_parts.append(section("Sends", sends))
 
         lumber = render_round_lumber(round_num, lumber_events, only_t1, only_t2)
         if lumber:
@@ -236,6 +262,9 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
     after_builds = [
         build for build in visible_builds if build.raw_offset > previous_offset
     ]
+    after_sends = [
+        send for send in visible_sends if send.raw_offset > previous_offset
+    ]
     after_upgrades = [
         upgrade
         for upgrade in analysis.king_upgrades
@@ -249,11 +278,14 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
         and event.raw_offset > previous_offset
         and spell_matches_team(event, only_t1, only_t2)
     ]
-    if after_builds or after_upgrades or after_spells:
+    if after_builds or after_sends or after_upgrades or after_spells:
         after_parts = []
         units = render_units_section(state, after_builds, unit_catalog)
         if units:
             after_parts.append(section("Units", units))
+        sends = render_sends_section(state, after_sends, send_names)
+        if sends:
+            after_parts.append(section("Sends", sends))
         if after_upgrades or after_spells:
             for upgrade in sorted(after_upgrades, key=lambda item: item.raw_offset):
                 if upgrade.mmd_pid is None:
@@ -261,17 +293,16 @@ def render_report(analysis: ReplayAnalysis, only_t1: bool, only_t2: bool) -> str
                 counts = cumulative_upgrade_counts.setdefault(upgrade.mmd_pid, {})
                 counts[upgrade.upgrade] = counts.get(upgrade.upgrade, 0) + 1
             for spell in sorted(after_spells, key=lambda item: item.raw_offset):
-                if spell.pid is None or spell.value is None:
-                    continue
-                cumulative_spells[spell.pid] = spell.value
+                record_king_spell(cumulative_spell_state, spell)
             state.king_upgrade_counts = cumulative_upgrade_counts
-            state.king_spells = cumulative_spells
+            state.king_spells = cumulative_spell_state.king_spells
+            state.king_spell_priorities = cumulative_spell_state.king_spell_priorities
             king_upgrades = render_king_upgrades_section(state, only_t1, only_t2)
             if king_upgrades:
                 after_parts.append(section("King upgrades", king_upgrades))
         title = f"After round {rounds[-1][0]}" if rounds else "Unscored events"
         report_sections.append(
-            f"{title}  {block_range_for_items([*after_builds, *after_upgrades, *after_spells])}"
+            f"{title}  {block_range_for_items([*after_builds, *after_sends, *after_upgrades, *after_spells])}"
             + "\n\n"
             + "\n\n".join(after_parts)
         )

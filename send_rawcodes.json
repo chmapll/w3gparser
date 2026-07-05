@@ -1,0 +1,146 @@
+{
+  "O40h": {
+    "name": "Mili",
+    "value": 20
+  },
+  "900h": {
+    "name": "Horse",
+    "value": 60
+  },
+  "U40h": {
+    "name": "Dino",
+    "value": 120
+  },
+  "W40h": {
+    "name": "Furb",
+    "value": 140
+  },
+  "P40h": {
+    "name": "Bow",
+    "value": 40
+  },
+  "D50h": {
+    "name": "Spir",
+    "value": 80
+  },
+  "T40h": {
+    "name": "Herm",
+    "value": 100
+  },
+  "V40h": {
+    "name": "Comm",
+    "value": 120
+  },
+  "R40h": {
+    "name": "Ghoul",
+    "value": 40
+  },
+  "S40h": {
+    "name": "Orc",
+    "value": 60
+  },
+  "Q40h": {
+    "name": "Whelp",
+    "value": 120
+  },
+  "620h": {
+    "name": "Kob",
+    "value": 140
+  },
+  "450h": {
+    "name": "Mutant",
+    "value": 200
+  },
+  "O30h": {
+    "name": "Murg",
+    "value": 200
+  },
+  "350h": {
+    "name": "Panda",
+    "value": 300
+  },
+  "Y30h": {
+    "name": "Spawn",
+    "value": 340
+  },
+  "720h": {
+    "name": "DT",
+    "value": 140
+  },
+  "X40h": {
+    "name": "Wyv",
+    "value": 180
+  },
+  "Y40h": {
+    "name": "Char",
+    "value": 200
+  },
+  "250h": {
+    "name": "WL",
+    "value": 300
+  },
+  "Z40h": {
+    "name": "BO",
+    "value": 200
+  },
+  "050h": {
+    "name": "FW",
+    "value": 240
+  },
+  "150h": {
+    "name": "Bandit",
+    "value": 280
+  },
+  "G50h": {
+    "name": "Spider",
+    "value": 340
+  },
+  "850h": {
+    "name": "Tree",
+    "value": 380
+  },
+  "750h": {
+    "name": "Pudge",
+    "value": 400
+  },
+  "950h": {
+    "name": "Behe",
+    "value": 500
+  },
+  "A50h": {
+    "name": "Infernal",
+    "value": 1000
+  },
+  "550h": {
+    "name": "Ballista",
+    "value": 340
+  },
+  "650h": {
+    "name": "Shaman",
+    "value": 400
+  },
+  "B50h": {
+    "name": "Kraken",
+    "value": 600
+  },
+  "F50h": {
+    "name": "FL",
+    "value": 1200
+  },
+  "660h": {
+    "name": "Nerub",
+    "value": 400
+  },
+  "M50h": {
+    "name": "Garg",
+    "value": 440
+  },
+  "Q50h": {
+    "name": "Maiden",
+    "value": 800
+  },
+  "RB0h": {
+    "name": "Demon",
+    "value": 1500
+  }
+}

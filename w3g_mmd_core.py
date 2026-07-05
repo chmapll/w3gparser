@@ -15,11 +15,26 @@ FLAGP_RE = re.compile(r"^FlagP\s+(\d+)\s+(.+)$")
 ROUND_LUMBER_RE = re.compile(r"^round_lumber_(\d+)$")
 SPELL_EVENT_RE = re.compile(r"^Event Spell\s+(.+)\s+([01])$")
 SPELL_DISPLAY_NAMES = {
-    "War Stomp": "Immolation",
+    "Immolation": "Immolation",
+    "War Stomp": "War Stomp",
     "Thornmail": "Thornmail",
-    "Choc martial": "Shockwave",
+    "Choc martial": "War Stomp",
     "Onde de choc": "Shockwave",
-    "Kriegsdonner": "Stomp",
+    "Shockwave": "Shockwave",
+    "Schockwelle": "Shockwave",
+    "Kriegsdonner": "War Stomp",
+    "Bojowe Stąpnięcie": "War Stomp",
+}
+SPELL_LANGUAGE_PRIORITY = {
+    "Immolation": 0,
+    "War Stomp": 0,
+    "Thornmail": 0,
+    "Shockwave": 0,
+    "Choc martial": 1,
+    "Onde de choc": 1,
+    "Schockwelle": 1,
+    "Kriegsdonner": 1,
+    "Bojowe Stąpnięcie": 1,
 }
 
 KING_UPGRADE_RAWCODES = {
@@ -39,7 +54,15 @@ KING_UPGRADE_ACTION_FORMS = {
     (82, 24),
 }
 KING_UPGRADE_DUPLICATE_RAW_WINDOW = 1000
+SEND_ACTION_FORMS = {
+    (32, 0),
+    (43, 11),
+    (53, 21),
+    (56, 24),
+    (69, 11),
+}
 CANCEL_ORDER_PAYLOAD = bytes.fromhex("08000d0010400008000d00")
+SELL_ORDER_PAYLOAD = bytes.fromhex("0a020d001040000a020d00")
 UNIT_CANCEL_SUPPRESSION_RAW_WINDOW = 8192
 RAW_TAIL_SIZE = max(
     4096,
@@ -68,6 +91,7 @@ class MMDEvent:
     pid: int | None = None
     var: str | None = None
     value: str | None = None
+    spell_priority: int | None = None
 
 
 @dataclass
@@ -90,7 +114,26 @@ class UnitBuildEvent:
 
 
 @dataclass
+class SendEvent:
+    block: int
+    raw_offset: int
+    replay_player_id: int
+    mmd_pid: int | None
+    rawcode: str
+
+
+@dataclass
 class UnitCancelEvent:
+    block: int
+    raw_offset: int
+    replay_player_id: int
+    mmd_pid: int | None
+    rawcode: str
+    object_handle: bytes
+
+
+@dataclass
+class UnitSellEvent:
     block: int
     raw_offset: int
     replay_player_id: int
@@ -106,6 +149,7 @@ class MMDState:
     replay_players: dict[int, str] = field(default_factory=dict)
     king_upgrade_counts: dict[int, dict[str, int]] = field(default_factory=dict)
     king_spells: dict[int, str] = field(default_factory=dict)
+    king_spell_priorities: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -114,6 +158,7 @@ class ReplayAnalysis(MMDState):
     events: list[MMDEvent] = field(default_factory=list)
     king_upgrades: list[KingUpgradeEvent] = field(default_factory=list)
     unit_builds: list[UnitBuildEvent] = field(default_factory=list)
+    sends: list[SendEvent] = field(default_factory=list)
 
 
 @dataclass
@@ -127,6 +172,8 @@ class LiveParseState(MMDState):
     seen_king_upgrades: set[tuple[int, int, str]] = field(default_factory=set)
     seen_unit_builds: set[tuple[int, int, str]] = field(default_factory=set)
     seen_unit_cancels: set[tuple[int, int, str, bytes]] = field(default_factory=set)
+    seen_unit_sells: set[tuple[int, int, str, bytes]] = field(default_factory=set)
+    seen_sends: set[tuple[int, int, str]] = field(default_factory=set)
     pending_unit_builds: list[UnitBuildEvent] = field(default_factory=list)
 
 
@@ -195,12 +242,26 @@ def classify_event(state: MMDState, event: MMDEvent) -> MMDEvent:
         event.pid = int(m.group(2))
         raw_spell = m.group(1).replace("\\ ", " ")
         event.value = SPELL_DISPLAY_NAMES.get(raw_spell, raw_spell)
-        state.king_spells[event.pid] = event.value
+        event.spell_priority = SPELL_LANGUAGE_PRIORITY.get(raw_spell, 2)
+        record_king_spell(state, event)
 
     elif payload.startswith("Event "):
         event.kind = "Event"
 
     return event
+
+
+def record_king_spell(state: MMDState, event: MMDEvent):
+    if event.pid is None or event.value is None:
+        return
+
+    priority = event.spell_priority if event.spell_priority is not None else 2
+    current_priority = state.king_spell_priorities.get(event.pid)
+    if current_priority is not None and priority > current_priority:
+        return
+
+    state.king_spells[event.pid] = event.value
+    state.king_spell_priorities[event.pid] = priority
 
 
 def read_c_string(data: bytes, off: int, max_len: int = 64) -> tuple[str, int] | None:
@@ -290,6 +351,58 @@ def iter_king_upgrade_offsets(scan: bytes, scan_base: int = 0):
                 and subaction[24:32] == b"\xff" * 8
             ):
                 yield scan_base + off, upgrade, rawcode.decode("ascii")
+
+        start = off + 1
+
+
+def iter_send_offsets(scan: bytes, scan_base: int = 0):
+    start = 0
+    king_rawcodes = set(KING_UPGRADE_RAWCODES)
+
+    while True:
+        off = scan.find(b"\x7a", start)
+        if off == -1:
+            return
+
+        subaction = scan[off : off + 32]
+        if len(subaction) < 32:
+            return
+
+        rawcode = subaction[13:17]
+        if (
+            subaction[9:13] == b"lesA"
+            and is_ascii_rawcode(rawcode)
+            and rawcode not in king_rawcodes
+            and subaction[17:20] == b"\x10\x40\x00"
+            and subaction[20:24] == rawcode
+            and subaction[24:32] == b"\xff" * 8
+        ):
+            yield scan_base + off, rawcode.decode("ascii")
+
+        start = off + 1
+
+
+def iter_dus_send_offsets(scan: bytes, scan_base: int = 0):
+    start = 0
+
+    while True:
+        off = scan.find(b"\x7a", start)
+        if off == -1:
+            return
+
+        subaction = scan[off : off + 32]
+        if len(subaction) < 32:
+            return
+
+        rawcode = subaction[13:17]
+        if (
+            subaction[9:13] == b"dusA"
+            and is_ascii_rawcode(rawcode)
+            and subaction[17:20] == b"\x10\x40\x00"
+            and subaction[20:24] == rawcode
+            and subaction[24:32] == b"\xff" * 8
+        ):
+            yield scan_base + off, rawcode.decode("ascii")
 
         start = off + 1
 
@@ -407,6 +520,18 @@ def is_unit_cancel_order(action: bytes, object_handle: bytes) -> bool:
     )
 
 
+def is_unit_sell_order(action: bytes, object_handle: bytes) -> bool:
+    return (
+        len(action) == 43
+        and action[:2] == b"\x76\x2d"
+        and action[11] == 0x7A
+        and action[12:20] == object_handle
+        and action[20:24] == b"800A"
+        and action[24:35] == SELL_ORDER_PAYLOAD
+        and action[35:43] == b"\xff" * 8
+    )
+
+
 def parse_unit_cancels(
     state: MMDState,
     raw: bytes,
@@ -423,7 +548,7 @@ def parse_unit_cancels(
 
         rawcode, object_handle = context
         for next_replay_player_id, next_start, _next_end, next_action in actions[
-            i + 1 : i + 8
+            i + 1 : i + 12
         ]:
             if next_replay_player_id != replay_player_id:
                 continue
@@ -443,6 +568,44 @@ def parse_unit_cancels(
             break
 
     return cancels
+
+
+def parse_unit_sells(
+    state: MMDState,
+    raw: bytes,
+    blocks: list[BlockInfo],
+    scan_base: int = 0,
+) -> list[UnitSellEvent]:
+    actions = list(iter_player_actions(raw, scan_base))
+    sells: list[UnitSellEvent] = []
+
+    for i, (replay_player_id, action_start, _action_end, action) in enumerate(actions):
+        context = unit_cancel_context(action)
+        if context is None:
+            continue
+
+        rawcode, object_handle = context
+        for next_replay_player_id, next_start, _next_end, next_action in actions[
+            i + 1 : i + 12
+        ]:
+            if next_replay_player_id != replay_player_id:
+                continue
+            if not is_unit_sell_order(next_action, object_handle):
+                continue
+
+            sells.append(
+                UnitSellEvent(
+                    block=block_for_raw_offset(blocks, next_start),
+                    raw_offset=next_start,
+                    replay_player_id=replay_player_id,
+                    mmd_pid=mmd_pid_for_replay_player(state, replay_player_id),
+                    rawcode=rawcode,
+                    object_handle=object_handle,
+                )
+            )
+            break
+
+    return sells
 
 
 def find_action_for_offset(
@@ -588,6 +751,44 @@ def parse_unit_builds(
     return deduped
 
 
+def parse_sends(
+    state: MMDState,
+    raw: bytes,
+    blocks: list[BlockInfo],
+    scan_base: int = 0,
+) -> list[SendEvent]:
+    sends: list[SendEvent] = []
+
+    for iterator, action_forms in (
+        (iter_send_offsets, SEND_ACTION_FORMS),
+        (iter_dus_send_offsets, {(43, 11)}),
+    ):
+        for raw_offset, rawcode in iterator(raw, scan_base):
+            action = find_action_for_offset(raw, raw_offset, scan_base)
+            if action is None:
+                continue
+
+            _chunk_offset, replay_player_id, action_start, action_end = action
+            action_len = action_end - action_start
+            rel_offset = raw_offset - action_start
+            if (action_len, rel_offset) not in action_forms:
+                continue
+
+            sends.append(
+                SendEvent(
+                    block=block_for_raw_offset(blocks, raw_offset),
+                    raw_offset=raw_offset,
+                    replay_player_id=replay_player_id,
+                    mmd_pid=mmd_pid_for_replay_player(state, replay_player_id),
+                    rawcode=rawcode,
+                )
+            )
+
+    sends.sort(key=lambda event: event.raw_offset)
+
+    return sends
+
+
 def suppress_cancelled_unit_builds(
     builds: list[UnitBuildEvent], cancels: list[UnitCancelEvent]
 ) -> list[UnitBuildEvent]:
@@ -601,6 +802,27 @@ def suppress_cancelled_unit_builds(
             if build.replay_player_id != cancel.replay_player_id:
                 continue
             if build.rawcode != cancel.rawcode:
+                continue
+
+            del remaining[i]
+            break
+
+    return remaining
+
+
+def suppress_sold_unit_builds(
+    builds: list[UnitBuildEvent], sells: list[UnitSellEvent]
+) -> list[UnitBuildEvent]:
+    remaining = list(builds)
+
+    for sell in sorted(sells, key=lambda event: event.raw_offset):
+        for i in range(len(remaining) - 1, -1, -1):
+            build = remaining[i]
+            if build.raw_offset >= sell.raw_offset:
+                continue
+            if build.replay_player_id != sell.replay_player_id:
+                continue
+            if build.rawcode != sell.rawcode:
                 continue
 
             del remaining[i]
@@ -705,17 +927,27 @@ def parse_mmd(raw: bytes, blocks: list[BlockInfo]) -> ReplayAnalysis:
     analysis.king_upgrades = parse_king_upgrades(analysis, raw, blocks)
     for upgrade in analysis.king_upgrades:
         record_king_upgrade(analysis, upgrade)
-    analysis.unit_builds = suppress_cancelled_unit_builds(
-        parse_unit_builds(analysis, raw, blocks),
-        parse_unit_cancels(analysis, raw, blocks),
+    analysis.unit_builds = suppress_sold_unit_builds(
+        suppress_cancelled_unit_builds(
+            parse_unit_builds(analysis, raw, blocks),
+            parse_unit_cancels(analysis, raw, blocks),
+        ),
+        parse_unit_sells(analysis, raw, blocks),
     )
+    analysis.sends = parse_sends(analysis, raw, blocks)
 
     return analysis
 
 
 def parse_new_live_events(
     state: LiveParseState, new_raw: bytes
-) -> tuple[list[MMDEvent], list[KingUpgradeEvent], list[UnitBuildEvent]]:
+) -> tuple[
+    list[MMDEvent],
+    list[KingUpgradeEvent],
+    list[UnitBuildEvent],
+    list[SendEvent],
+    list[UnitSellEvent],
+]:
     base_offset = state.next_raw_offset
     scan_base = base_offset - len(state.raw_tail)
     scan = state.raw_tail + new_raw
@@ -725,6 +957,8 @@ def parse_new_live_events(
     events: list[MMDEvent] = []
     upgrades: list[KingUpgradeEvent] = []
     builds: list[UnitBuildEvent] = []
+    sends: list[SendEvent] = []
+    sells: list[UnitSellEvent] = []
 
     for m in MMD_RE.finditer(scan):
         absolute_raw_offset = scan_base + m.start()
@@ -770,6 +1004,18 @@ def parse_new_live_events(
         state.seen_unit_cancels.add(key)
         cancels.append(cancel)
 
+    for sell in parse_unit_sells(state, scan, state.blocks, scan_base):
+        key = (
+            sell.raw_offset,
+            sell.replay_player_id,
+            sell.rawcode,
+            sell.object_handle,
+        )
+        if key in state.seen_unit_sells:
+            continue
+        state.seen_unit_sells.add(key)
+        sells.append(sell)
+
     for build in parse_unit_builds(state, scan, state.blocks, scan_base):
         key = (build.raw_offset, build.replay_player_id, build.rawcode)
         if key in state.seen_unit_builds:
@@ -777,8 +1023,18 @@ def parse_new_live_events(
         state.seen_unit_builds.add(key)
         state.pending_unit_builds.append(build)
 
+    for send in parse_sends(state, scan, state.blocks, scan_base):
+        key = (send.raw_offset, send.replay_player_id, send.rawcode)
+        if key in state.seen_sends:
+            continue
+        state.seen_sends.add(key)
+        sends.append(send)
+
     state.pending_unit_builds = suppress_cancelled_unit_builds(
         state.pending_unit_builds, cancels
+    )
+    state.pending_unit_builds = suppress_sold_unit_builds(
+        state.pending_unit_builds, sells
     )
 
     emit_before = base_offset + len(new_raw) - UNIT_CANCEL_SUPPRESSION_RAW_WINDOW
@@ -793,7 +1049,7 @@ def parse_new_live_events(
     state.raw_tail = scan[-RAW_TAIL_SIZE:]
     state.next_raw_offset += len(new_raw)
 
-    return events, upgrades, builds
+    return events, upgrades, builds, sends, sells
 
 
 def try_read_complete_blocks(path: Path, state: LiveParseState) -> bytes:
